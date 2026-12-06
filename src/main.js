@@ -29,6 +29,8 @@ import {
   submitScore,
   searchYouTube,
   fetchYouTubeVideo,
+  fetchPitchMap,
+  savePitchMap,
 } from './api/client.js';
 
 const HISTORY_STORAGE_KEY = 'neon_score_local_history';
@@ -146,6 +148,7 @@ const state = {
   lastResult: null,
   lastNationalStats: null,
   submissionState: { submitting: false, submitted: false, error: null },
+  pitchMapState: { saving: false, saved: false, error: null },
   rankingTab: 'overall',
   rankingSongId: PRESET_SONGS[0].songId,
   rankingData: null,
@@ -200,6 +203,16 @@ function setupLangDropdown() {
 
   function openMenu() {
     renderOptions();
+    // Prevent off-screen clipping on mobile when trigger sits near left edge
+    const rect = trigger.getBoundingClientRect();
+    const menuWidth = 180;
+    if (rect.right < menuWidth + 12) {
+      listbox.style.left = '0';
+      listbox.style.right = 'auto';
+    } else {
+      listbox.style.left = 'auto';
+      listbox.style.right = '0';
+    }
     listbox.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     const selected = listbox.querySelector('[aria-selected="true"]') || listbox.firstElementChild;
@@ -370,10 +383,13 @@ function applyTranslations(forceDomRefresh = false) {
 }
 
 function renderScaleOptions(t) {
+  document.querySelector('.primary-nav')?.setAttribute('aria-label', t.navAriaLabel || 'Navigation');
+  document.querySelector('.source-tabs')?.setAttribute('aria-label', t.sourceTabsAriaLabel || 'Song source');
   const sel = document.getElementById('yt-scale-select');
   if (!sel) return;
-  const val = sel.value || 'c_major';
+  const val = sel.value || 'auto';
   const labels = {
+    auto: t.scaleAuto,
     c_major: t.scaleCMajor,
     g_major: t.scaleGMajor,
     f_major: t.scaleFMajor,
@@ -482,6 +498,7 @@ function switchView(viewName) {
     stopStagePlayback();
   }
   state.view = viewName;
+  document.body.classList.toggle('in-stage-view', viewName === 'stage');
 
   document.querySelectorAll('.view-section').forEach((sec) => {
     const match = sec.id === `view-${viewName}`;
@@ -518,18 +535,22 @@ function renderPresetSongs() {
   const t = getT();
   if (!grid) return;
 
-  grid.innerHTML = PRESET_SONGS.map((s) => `
-    <article class="song-card">
-      <div>
-        <h3 class="song-card-title">${escapeHtml(state.lang === 'ja' ? s.title : `${s.title} / ${s.titleEn}`)}</h3>
-        <div class="song-card-meta">
-          <span>${escapeHtml(s.artist)}</span>
-          <span>BPM ${s.bpm} · ${formatTime(s.durationSec)}</span>
+  grid.innerHTML = PRESET_SONGS.map((s) => {
+    const cleanJaTitle = s.title.replace(/\s*\([A-Za-z\s]+\)\s*$/, '').trim();
+    const displayTitle = state.lang === 'ja' ? s.title : `${cleanJaTitle} / ${s.titleEn}`;
+    return `
+      <article class="song-card">
+        <div>
+          <h3 class="song-card-title">${escapeHtml(displayTitle)}</h3>
+          <div class="song-card-meta">
+            <span>${escapeHtml(s.artist)}</span>
+            <span>BPM ${s.bpm} · ${formatTime(s.durationSec)}</span>
+          </div>
         </div>
-      </div>
-      <button type="button" class="btn btn-primary btn-sm" data-preset-id="${escapeHtml(s.songId)}">${escapeHtml(t.singNow)}</button>
-    </article>
-  `).join('');
+        <button type="button" class="btn btn-primary btn-sm" data-preset-id="${escapeHtml(s.songId)}">${escapeHtml(t.singNow)}</button>
+      </article>
+    `;
+  }).join('');
 
   bindPresetButtons();
 }
@@ -805,7 +826,7 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   state.usedDemoMode = state.demoSingerMode;
   state.submissionState = { submitting: false, submitted: false, error: null };
 
-  const scaleKey = document.getElementById('yt-scale-select')?.value || 'c_major';
+  const scaleKey = document.getElementById('yt-scale-select')?.value || 'auto';
   state.engine = new deps.KaraokeScoringEngine(song, { keyShift: 0, adaptiveScale: scaleKey });
 
   if (!state.renderer) {
@@ -821,9 +842,33 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   clearLyricsOverlay();
   switchView('stage');
 
-  const t = getT();
   const viewport = document.getElementById('stage-viewport');
   viewport.dataset.source = song.source;
+  viewport.dataset.hasVideo = song.source === 'youtube' || Boolean(song.isVideo) ? 'true' : 'false';
+
+  // Auto-load shared YouTube pitch bar map from Cloudflare D1 when available
+  if (song.source === 'youtube' && (!song.notes || song.notes.length === 0)) {
+    const loadForSongId = song.songId;
+    fetchPitchMap(loadForSongId)
+      .then((pm) => {
+        if (pm?.found && Array.isArray(pm.notes) && pm.notes.length >= 8 && state.activeSong?.songId === loadForSongId) {
+          song.notes = pm.notes;
+          state.engine?.loadGuideNotes(pm.notes);
+          state.renderer?.reset(song);
+          state.renderer?.renderFrame({
+            timeSec: getStageTimeSec(),
+            song,
+            engine: state.engine,
+            frameResult: null,
+            keyShift: state.keyShift,
+            trainingMissedSet: state.trainingMissedSet,
+            micRms: 0,
+            showAmbientBg: false,
+          });
+        }
+      })
+      .catch(() => {});
+  }
 
   setText('stage-song-title', song.title);
   setText('stage-song-artist', song.artist || '');
@@ -1241,6 +1286,7 @@ async function finishAndShowResult() {
   state.lastResult = result;
   state.lastNationalStats = null;
   state.submissionState = { submitting: false, submitted: false, error: null };
+  state.pitchMapState = { saving: false, saved: false, error: null };
 
   saveLocalHistory(song, result);
   switchView('result');
@@ -1260,6 +1306,28 @@ async function finishAndShowResult() {
   }
 }
 
+async function handleSaveSharedPitchMap() {
+  const song = state.activeSong;
+  const r = state.lastResult;
+  if (!song || song.source !== 'youtube' || state.usedDemoMode || !r?.capturedNotes || r.capturedNotes.length < 8) {
+    return;
+  }
+  state.pitchMapState = { saving: true, saved: false, error: null };
+  await renderCurrentResult();
+  try {
+    await savePitchMap({
+      songId: song.songId,
+      notes: r.capturedNotes,
+      detectedKey: r.detectedKeyName || '',
+    });
+    song.notes = r.capturedNotes;
+    state.pitchMapState = { saving: false, saved: true, error: null };
+  } catch (err) {
+    state.pitchMapState = { saving: false, saved: false, error: err.message };
+  }
+  await renderCurrentResult();
+}
+
 async function renderCurrentResult() {
   if (!state.activeSong || !state.lastResult) return;
   const { renderResultView, exportScoreCardPng } = await loadResultMod();
@@ -1274,7 +1342,9 @@ async function renderCurrentResult() {
     usedDemoMode: state.usedDemoMode,
     nationalStats: state.lastNationalStats,
     submissionState: state.submissionState,
+    pitchMapState: state.pitchMapState,
     onSubmitRank: handleSubmitNationalScore,
+    onSavePitchMap: handleSaveSharedPitchMap,
     onSingAgain: () => openSongOnStage(state.activeSong),
     onPitchTraining: () => openSongOnStage(state.activeSong, {
       trainingMissedSet: new Set(state.lastResult.missedNoteIndices || []),

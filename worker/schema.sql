@@ -48,6 +48,14 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   window_start INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pitch_maps (
+  song_id TEXT PRIMARY KEY,
+  notes_json TEXT NOT NULL,
+  detected_key TEXT NOT NULL DEFAULT '',
+  note_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
 -- Seed built-in public-domain karaoke songs so National Ranking has live baselines immediately
 INSERT OR IGNORE INTO songs (song_id, source, title, artist, duration_sec, play_count) VALUES
   ('preset:happy-birthday', 'preset', 'ハッピー・バースデイ・トゥ・ユー', 'Traditional', 28, 12),

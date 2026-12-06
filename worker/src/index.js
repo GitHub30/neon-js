@@ -772,6 +772,113 @@ async function handleYoutubeVideo(request, env, url) {
   return jsonResponse(payload, 200, request, env, { 'Cache-Control': 'public, max-age=3600' });
 }
 
+async function handleGetPitchMap(request, env, rawSongId) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawSongId);
+  } catch {
+    return jsonResponse({ error: 'Malformed songId encoding' }, 400, request, env);
+  }
+  const songId = sanitizeText(decoded, 120);
+  if (!songId) return jsonResponse({ error: 'Invalid songId' }, 400, request, env);
+
+  const row = await env.DB.prepare(
+    'SELECT song_id, notes_json, detected_key, note_count, updated_at FROM pitch_maps WHERE song_id = ?',
+  ).bind(songId).first();
+
+  if (!row) {
+    return jsonResponse({ found: false, songId, notes: [], detectedKey: '' }, 200, request, env, {
+      'Cache-Control': 'public, max-age=30',
+    });
+  }
+
+  let notes = [];
+  try {
+    notes = JSON.parse(row.notes_json);
+  } catch {
+    notes = [];
+  }
+
+  return jsonResponse({
+    found: true,
+    songId: row.song_id,
+    notes,
+    detectedKey: row.detected_key || '',
+    noteCount: row.note_count || notes.length,
+    updatedAt: row.updated_at,
+  }, 200, request, env, { 'Cache-Control': 'public, max-age=60' });
+}
+
+async function handlePostPitchMap(request, env) {
+  const rl = await checkRateLimit(env, `pmap:${getClientIp(request)}`, 6, 600);
+  if (!rl.allowed) {
+    return jsonResponse({ error: 'Rate limit exceeded' }, 429, request, env, {
+      'Retry-After': String(rl.retryAfter),
+    });
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400, request, env);
+  }
+
+  const songId = sanitizeText(body.songId || '', 120);
+  if (!songId.startsWith('yt:') || !YOUTUBE_ID_RE.test(songId.slice(3))) {
+    return jsonResponse({ error: 'Pitch maps can only be saved for valid yt:<videoId> songs' }, 400, request, env);
+  }
+
+  if (!Array.isArray(body.notes) || body.notes.length < 8 || body.notes.length > 2000) {
+    return jsonResponse({ error: 'Pitch map requires 8..2000 valid notes' }, 400, request, env);
+  }
+
+  const cleanNotes = [];
+  for (const n of body.notes) {
+    const start = clampNum(n?.start, 0, 7200);
+    const end = clampNum(n?.end, 0, 7200);
+    const midi = clampNum(n?.midi, 36, 96);
+    if (start === null || end === null || midi === null || end <= start + 0.06 || (end - start) > 20) {
+      continue;
+    }
+    cleanNotes.push({
+      start: Number(start.toFixed(3)),
+      end: Number(end.toFixed(3)),
+      duration: Number((end - start).toFixed(3)),
+      midi: Math.round(midi),
+    });
+  }
+
+  if (cleanNotes.length < 8) {
+    return jsonResponse({ error: 'Insufficient valid notes in pitch map' }, 400, request, env);
+  }
+
+  cleanNotes.sort((a, b) => a.start - b.start);
+  const detectedKey = sanitizeText(body.detectedKey || '', 32);
+  const notesJson = JSON.stringify(cleanNotes);
+  if (notesJson.length > 180_000) {
+    return jsonResponse({ error: 'Pitch map payload too large' }, 413, request, env);
+  }
+
+  // Only replace existing map if none exists or the new capture is more complete
+  const existing = await env.DB.prepare('SELECT note_count FROM pitch_maps WHERE song_id = ?').bind(songId).first();
+  if (existing && existing.note_count > cleanNotes.length) {
+    return jsonResponse({ saved: false, reason: 'existing_more_complete', noteCount: existing.note_count }, 200, request, env);
+  }
+
+  await env.DB.prepare(`
+    INSERT INTO pitch_maps (song_id, notes_json, detected_key, note_count, updated_at)
+    VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    ON CONFLICT(song_id) DO UPDATE SET
+      notes_json = excluded.notes_json,
+      detected_key = excluded.detected_key,
+      note_count = excluded.note_count,
+      updated_at = excluded.updated_at
+  `).bind(songId, notesJson, detectedKey, cleanNotes.length).run();
+
+  return jsonResponse({ saved: true, songId, noteCount: cleanNotes.length, detectedKey }, 201, request, env);
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -796,6 +903,12 @@ export default {
       }
       if (request.method === 'GET' && path.startsWith('/api/stats/')) {
         return await handleGetSongStats(request, env, path.slice('/api/stats/'.length));
+      }
+      if (request.method === 'GET' && path.startsWith('/api/pitch-map/')) {
+        return await handleGetPitchMap(request, env, path.slice('/api/pitch-map/'.length));
+      }
+      if (request.method === 'POST' && path === '/api/pitch-map') {
+        return await handlePostPitchMap(request, env);
       }
       if (request.method === 'POST' && path === '/api/scores') {
         return await handlePostScore(request, env);

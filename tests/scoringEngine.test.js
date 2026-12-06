@@ -163,3 +163,28 @@ test('LRC lyric parser (no raw rubyHtml) and YouTube URL extractor handle standa
   assert.equal(extractYouTubeId('dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
   assert.equal(extractYouTubeId('https://example.com/bad'), null);
 });
+
+test('YouTube auto key detection scores non-C-major songs (E Major / C# Minor) accurately and generates pitch bars', () => {
+  const ytSong = { songId: 'yt:godknows001', source: 'youtube', title: 'God knows...', durationSec: 40, notes: [] };
+  const engine = new KaraokeScoringEngine(ytSong, { adaptiveScale: 'auto' });
+
+  // E Major / C# Minor phrase containing C#, D#, F#, G# (all penalized by hardcoded C major!)
+  const phrase = [61, 63, 64, 66, 68, 66, 64, 61, 68, 71, 68, 66, 64, 63, 61];
+  for (let t = 0; t < 15; t += 0.02) {
+    const midi = phrase[Math.floor(t) % phrase.length];
+    const rms = 0.04 + 0.12 * Math.abs(Math.sin(t * 0.7));
+    engine.ingestFrame({
+      timeSec: t,
+      pitchHz: midiToHz(midi),
+      confidence: 0.96,
+      rms,
+      db: 20 * Math.log10(rms),
+    });
+  }
+
+  const res = engine.computeFinalResult();
+  assert.ok(res.detectedKeyName.length > 0, 'Should detect musical key automatically');
+  assert.ok(res.pitchAccuracyPct >= 92, `Expected >=92% pitch accuracy in E Maj/C# Min, got ${res.pitchAccuracyPct}% (key=${res.detectedKeyName})`);
+  assert.ok(res.capturedNotes.length >= 10, `Expected >=10 captured YouTube pitch bars, got ${res.capturedNotes.length}`);
+  assert.ok(res.totalScore >= 88, `Expected high score for accurate E Maj/C#m singing, got ${res.totalScore}`);
+});

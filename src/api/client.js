@@ -72,3 +72,14 @@ export function verifyGoogleCredential(credential) {
     body: JSON.stringify({ credential }),
   });
 }
+
+export function fetchPitchMap(songId) {
+  return apiFetch(`/api/pitch-map/${encodeURIComponent(songId)}`, { method: 'GET' });
+}
+
+export function savePitchMap({ songId, notes, detectedKey }) {
+  return apiFetch('/api/pitch-map', {
+    method: 'POST',
+    body: JSON.stringify({ songId, notes, detectedKey }),
+  });
+}

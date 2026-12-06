@@ -89,7 +89,9 @@ export function renderResultView(container, {
   usedDemoMode = false,
   nationalStats,
   submissionState,
+  pitchMapState,
   onSubmitRank,
+  onSavePitchMap,
   onSingAgain,
   onPitchTraining,
   onChooseAnother,
@@ -296,6 +298,10 @@ export function renderResultView(container, {
       <div class="result-submit-area">${submitBlockHtml}</div>
 
       <div class="result-actions-bar">
+        ${song.source === 'youtube' && !usedDemoMode && result.capturedNotes?.length >= 8
+          ? `<button type="button" class="btn btn-secondary" id="btn-save-pitch-map" ${pitchMapState?.saving || pitchMapState?.saved ? 'disabled' : ''}>${escapeHtml(pitchMapState?.saved ? `✓ ${t.savePitchMapBtn}` : `${t.savePitchMapBtn} (${result.capturedNotes.length})`)}</button>`
+          : ''
+        }
         ${result.missedNoteIndices?.length > 0 && song.notes?.length > 0
           ? `<button type="button" class="btn btn-secondary" id="btn-pitch-training">${escapeHtml(t.resultPitchTraining)} (${result.missedNoteIndices.length})</button>`
           : ''
@@ -304,6 +310,7 @@ export function renderResultView(container, {
         <button type="button" class="btn btn-secondary" id="btn-share-card">${escapeHtml(t.resultShare)}</button>
         <button type="button" class="btn btn-ghost" id="btn-choose-another">${escapeHtml(t.resultChooseAnother)}</button>
       </div>
+      ${pitchMapState?.saved ? `<p class="success-text" style="text-align:center">${escapeHtml(t.pitchMapSaved)}</p>` : ''}
     </div>
   `;
 
@@ -319,6 +326,7 @@ export function renderResultView(container, {
     });
   }
 
+  container.querySelector('#btn-save-pitch-map')?.addEventListener('click', () => onSavePitchMap && onSavePitchMap());
   container.querySelector('#btn-pitch-training')?.addEventListener('click', () => onPitchTraining && onPitchTraining());
   container.querySelector('#btn-sing-again')?.addEventListener('click', () => onSingAgain && onSingAgain());
   container.querySelector('#btn-share-card')?.addEventListener('click', () => onShareCard && onShareCard());

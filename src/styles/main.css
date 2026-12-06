@@ -246,6 +246,10 @@ body {
   border-radius: 999px;
 }
 
+body.in-stage-view #btn-install-pwa {
+  display: none !important;
+}
+
 .btn-primary {
   background: var(--accent-cyan);
   color: var(--accent-cyan-ink);
@@ -849,10 +853,31 @@ body {
   border: 0;
 }
 
-/* [H-5] Keep YouTube bottom controls unobstructed when pitch bar is docked at bottom */
-.stage-viewport[data-source="youtube"][data-bar-pos="bottom"] .stage-media-wrap {
-  bottom: 192px;
+/* Non-overlapping stacked layout for YouTube & uploaded video (top or bottom pitch bar) */
+.stage-viewport[data-has-video="true"] {
   height: auto;
+  min-height: 0;
+  justify-content: flex-start;
+}
+
+.stage-viewport[data-has-video="true"] .stage-media-wrap,
+.stage-viewport[data-has-video="true"] .stage-video-el {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  max-height: 64vh;
+  flex: 0 0 auto;
+}
+
+.stage-viewport[data-has-video="true"] .lyrics-overlay:has(#lyric-current-base:empty) {
+  display: none;
+}
+
+.stage-viewport[data-has-video="true"] .lyrics-overlay {
+  padding: 10px 14px 12px;
+  background: rgba(7, 11, 18, 0.92);
 }
 
 .pitch-staff-overlay {
@@ -1757,11 +1782,18 @@ body {
 .rank-n-2 { background: #CBD5E1; color: #0B0E14; }
 .rank-n-3 { background: #B45309; color: #FFFFFF; }
 
-.singer-cell {
+.singer-cell-inner {
   display: flex;
   align-items: center;
   gap: 8px;
   font-weight: 700;
+  min-width: 0;
+}
+
+.singer-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .song-title-cell {
@@ -1980,36 +2012,306 @@ body {
 }
 
 @media (max-width: 720px) {
+  body.in-stage-view .app-header {
+    position: static;
+  }
   .header-inner {
-    padding: 8px 12px;
+    padding: 8px 10px;
+    gap: 8px;
   }
-  .primary-nav {
-    order: 3;
-    width: 100%;
-    justify-content: space-between;
+  .brand-link {
+    gap: 6px;
+    font-size: 0.9rem;
+    letter-spacing: 0.02em;
   }
-  .nav-btn {
-    flex: 1;
-    padding: 8px 6px;
-    font-size: 0.8rem;
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+  }
+  .header-actions {
+    gap: 5px;
+    margin-left: auto;
+    flex-wrap: nowrap;
+  }
+  .icon-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+  }
+  .icon-pill-btn {
+    height: 36px;
+    padding: 0 7px;
+    gap: 3px;
+    border-radius: 8px;
   }
   .lang-text {
     display: none;
   }
-  .hero-band {
-    padding: 20px 18px;
+  .user-chip {
+    gap: 5px;
+    padding: 2px 5px 2px 3px;
+    font-size: 0.76rem;
   }
-  .source-panel {
-    padding: 16px;
+  .user-avatar {
+    width: 24px;
+    height: 24px;
+    font-size: 0.7rem;
+  }
+  .user-chip-name {
+    max-width: 52px;
+  }
+  #btn-google-logout {
+    padding: 4px 7px;
+    min-height: 28px;
+    font-size: 0.7rem;
+  }
+  #btn-google-login {
+    padding: 6px 10px;
+    min-height: 36px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  .primary-nav {
+    order: 3;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+    padding: 3px;
+  }
+  .nav-btn {
+    padding: 7px 2px;
+    min-height: 36px;
+    font-size: clamp(0.65rem, 2.75vw, 0.78rem);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+  }
+  .app-main {
+    padding: 12px 10px 72px;
+  }
+  .hero-band {
+    padding: 18px 14px;
+    border-radius: var(--radius-md);
+  }
+  .source-panel,
+  .ranking-shell,
+  .result-board,
+  .info-summary-strip,
+  .guide-article {
+    padding: 14px 12px;
+    border-radius: var(--radius-md);
+  }
+
+  /* Compact Stage Topbar & Controls on Mobile */
+  .stage-shell {
+    border-radius: var(--radius-md);
+  }
+  .stage-topbar {
+    padding: 8px 10px;
+    gap: 6px 8px;
+  }
+  .stage-song-head {
+    flex: 1 1 100%;
+    order: 2;
+    min-width: 0;
+    gap: 6px;
+  }
+  .stage-title {
+    font-size: 0.94rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .stage-artist {
+    font-size: 0.76rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .stage-live-right {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  #btn-stage-back {
+    order: 1;
+    padding: 5px 10px;
+    min-height: 32px;
+    font-size: 0.78rem;
+  }
+  #btn-stop-score {
+    padding: 5px 10px;
+    min-height: 32px;
+    font-size: 0.76rem;
+    margin-left: auto;
+  }
+  .stage-viewport:not([data-has-video="true"]) {
+    min-height: 330px;
+    height: 46vh;
   }
   .pitch-staff-canvas {
-    height: 122px;
+    height: 112px;
+  }
+  .staff-hud-strip {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .sparkline-box {
+    width: 100%;
+    justify-content: space-between;
   }
   .phrase-spark-canvas {
-    width: 130px;
+    flex: 1;
+    width: auto;
+    height: 26px;
+  }
+  .live-tech-counters {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .live-tech-chip {
+    justify-content: center;
+    padding: 4px 4px;
+    font-size: 0.72rem;
+    gap: 3px;
+  }
+  .stage-console {
+    padding: 10px;
+    gap: 8px;
+  }
+  .console-group {
+    width: 100%;
+    gap: 7px;
+  }
+  .console-group .btn {
+    padding: 8px 12px;
+    min-height: 38px;
+    font-size: 0.82rem;
+  }
+
+  /* Result Screen Mobile Polish */
+  .result-brand-meta {
+    align-items: flex-start;
   }
   .result-critique-box {
     flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+  }
+  .result-tech-panel {
+    padding: 12px;
+  }
+
+  /* Ranking Table -> Zero-Overflow Mobile Card Rows */
+  .ranking-summary-strip {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .sum-chip {
+    padding: 7px 8px;
+    font-size: 0.72rem;
+  }
+  .sum-chip strong {
+    font-size: 0.94rem;
+  }
+  .segmented-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .seg-tab {
+    padding: 7px 4px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  .ranking-table-wrap {
+    overflow-x: visible;
+  }
+  .ranking-table thead {
+    display: none;
+  }
+  .ranking-table,
+  .ranking-table tbody {
+    display: block;
+    width: 100%;
+  }
+  .ranking-table tr {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "rank singer score"
+      "rank song action"
+      "rank tech action";
+    gap: 3px 10px;
+    padding: 12px 10px;
+    margin-bottom: 8px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    align-items: center;
+  }
+  .ranking-table td {
+    display: block;
+    padding: 0;
+    border-bottom: 0;
+    min-width: 0;
+  }
+  .ranking-table td.rank-cell {
+    grid-area: rank;
+    align-self: start;
+    padding-top: 2px;
+  }
+  .ranking-table td.singer-cell {
+    grid-area: singer;
+  }
+  .ranking-table td.score-cell {
+    grid-area: score;
+    text-align: right;
+  }
+  .ranking-table td.score-cell .mini-axis-bar {
+    margin-left: auto;
+    width: 72px;
+  }
+  .ranking-table td.song-cell {
+    grid-area: song;
+  }
+  .ranking-table td.song-cell .song-title-cell {
+    font-size: 0.85rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ranking-table td.tech-cell {
+    grid-area: tech;
+    font-size: 0.74rem;
+  }
+  .ranking-table td.action-cell {
+    grid-area: action;
+    align-self: end;
+    text-align: right;
+  }
+  .ranking-table td.action-cell .btn-sm {
+    padding: 5px 10px;
+    min-height: 32px;
+    font-size: 0.74rem;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 390px) {
+  .brand-name {
+    font-size: 0.8rem;
+  }
+  .user-chip-name {
+    display: none;
   }
 }
 

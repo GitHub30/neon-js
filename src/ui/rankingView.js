@@ -114,9 +114,11 @@ export function renderRankingView(container, {
                     <tr>
                       <td class="rank-cell"><span class="rank-num rank-n-${rank <= 3 ? rank : 'other'}">${rank}</span></td>
                       <td class="singer-cell">
-                        ${getCountryFlagSvg(row.country_code)}
-                        <span>${escapeHtml(row.user_name)}</span>
-                        ${row.is_verified_google ? `<span class="verified-pill" title="${escapeHtml(t.verifiedBadge)}">✓</span>` : ''}
+                        <div class="singer-cell-inner">
+                          ${getCountryFlagSvg(row.country_code)}
+                          <span class="singer-name-text">${escapeHtml(row.user_name)}</span>
+                          ${row.is_verified_google ? `<span class="verified-pill" title="${escapeHtml(t.verifiedBadge)}">✓</span>` : ''}
+                        </div>
                       </td>
                       <td class="song-cell">
                         <div class="song-title-cell">${escapeHtml(row.song_title)}</div>

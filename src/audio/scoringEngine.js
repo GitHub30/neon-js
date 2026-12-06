@@ -1,18 +1,19 @@
 /**
- * JOYSOUND 分析採点AI+ Style Real-Time Vocal Scoring Engine (Hardened)
+ * JOYSOUND 分析採点AI+ Style Real-Time Vocal Scoring Engine
  *
- * Fixes applied from Adversarial Review:
- *  - [C-3] Strict containment match before rest-gap grace margin in findActiveNoteIndex()
- *  - [C-3] Phrase-onset rhythm timing only on notes preceded by a rest gap (symmetric window)
- *  - [C-4] Realistic adaptive-scale cent falloff & continuous pitch stability in YouTube mode
- *  - [H-4] Framerate-independent vibratoTotalSec (+= dt), same-note technique gating,
- *          independent vibrato evaluation, backward-seek & pause state resets
- *  - [L-3/L-5] Aligned constants with llms-full.txt & bounded frame history (<= 30,000)
+ * Includes:
+ *  - Krumhansl-Kessler 24-Key Auto Key Estimator (`auto` default for YouTube!) so songs in
+ *    any key (e.g. E Major / C# Minor like "God knows...") are accurately scored in green/gold
+ *  - Real-time Adaptive Pitch Bar segmentation (`adaptiveBars` + `currentAdaptiveBar`) so
+ *    YouTube videos always render crisp JOYSOUND-style horizontal pitch bars
+ *  - Shared D1 Pitch Map loading (`loadGuideNotes`) & export (`exportCapturedNotes`)
+ *  - Framerate-independent Vibrato 3x3 Matrix, Shakuri, Kobushi, Rhythm Groove & AI Bonus
  */
 
 import { hzToMidi, octaveAlignedDiff } from './pitchDetector.js';
 
 export const SCALES = {
+  auto: null, // Dynamic Krumhansl-Kessler 24-key detection
   c_major: [0, 2, 4, 5, 7, 9, 11],
   g_major: [0, 2, 4, 6, 7, 9, 11],
   f_major: [0, 2, 4, 5, 7, 9, 10],
@@ -21,8 +22,43 @@ export const SCALES = {
   chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
 };
 
-function nearestScaleMidi(midi, scaleKey) {
-  const pcs = SCALES[scaleKey] || SCALES.c_major;
+const PC_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const MAJOR_INTERVALS = [0, 2, 4, 5, 7, 9, 11];
+const MINOR_INTERVALS = [0, 2, 3, 5, 7, 8, 10];
+// Krumhansl-Kessler key-finding weights
+const KK_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const KK_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+function estimateKeyFromHistogram(hist) {
+  let bestScore = -Infinity;
+  let bestRoot = 0;
+  let bestMode = 'major';
+  for (let root = 0; root < 12; root++) {
+    let majScore = 0;
+    let minScore = 0;
+    for (let i = 0; i < 12; i++) {
+      const w = hist[(root + i) % 12];
+      majScore += w * KK_MAJOR[i];
+      minScore += w * KK_MINOR[i];
+    }
+    if (majScore > bestScore) {
+      bestScore = majScore;
+      bestRoot = root;
+      bestMode = 'major';
+    }
+    if (minScore > bestScore) {
+      bestScore = minScore;
+      bestRoot = root;
+      bestMode = 'minor';
+    }
+  }
+  const intervals = bestMode === 'major' ? MAJOR_INTERVALS : MINOR_INTERVALS;
+  const pcs = intervals.map((iv) => (bestRoot + iv) % 12);
+  const label = `${PC_NAMES[bestRoot]} ${bestMode === 'major' ? 'Maj' : 'Min'}`;
+  return { root: bestRoot, mode: bestMode, pcs, label };
+}
+
+function nearestPitchInSet(midi, pcs) {
   const baseOct = Math.floor(midi / 12) * 12;
   let best = Math.round(midi);
   let bestDist = Infinity;
@@ -45,9 +81,29 @@ export class KaraokeScoringEngine {
     this.notes = Array.isArray(song?.notes) ? song.notes : [];
     this.durationSec = Math.max(10, song?.durationSec || 180);
     this.keyShift = options.keyShift || 0;
-    this.adaptiveScale = options.adaptiveScale || 'c_major';
+    this.adaptiveScale = options.adaptiveScale || 'auto';
     this.hasGuideNotes = this.notes.length > 0;
     this.reset();
+  }
+
+  /**
+   * Attach external/shared pitch map notes (e.g. from Cloudflare D1 pitch_maps) dynamically.
+   */
+  loadGuideNotes(notes) {
+    if (!Array.isArray(notes) || notes.length === 0) return;
+    this.notes = notes;
+    this.hasGuideNotes = true;
+    this.noteStats = this.notes.map((n, idx) => {
+      const prevEnd = idx > 0 ? this.notes[idx - 1].end : -10;
+      return {
+        idx,
+        note: n,
+        isPhraseStart: idx === 0 || (n.start - prevEnd) >= 0.12,
+        hitScoreSum: 0,
+        sampleCount: 0,
+        firstVoiceTime: null,
+      };
+    });
   }
 
   setKeyShift(shift) {
@@ -55,7 +111,14 @@ export class KaraokeScoringEngine {
   }
 
   setAdaptiveScale(scaleKey) {
-    if (SCALES[scaleKey]) this.adaptiveScale = scaleKey;
+    if (scaleKey in SCALES) this.adaptiveScale = scaleKey;
+  }
+
+  getActiveScalePitchClasses() {
+    if (this.adaptiveScale === 'auto') {
+      return this.detectedKeyPcs || SCALES.chromatic;
+    }
+    return SCALES[this.adaptiveScale] || SCALES.chromatic;
   }
 
   notifyPause() {
@@ -63,12 +126,22 @@ export class KaraokeScoringEngine {
     this.prevVoiced = false;
     this.inVibrato = false;
     this.lastFrameTime = null;
+    this.finalizeCurrentAdaptiveBar();
   }
 
   reset() {
     this.frames = [];
     this.trail = [];
     this.events = [];
+
+    // Real-time YouTube adaptive pitch bars & automatic 24-key detection
+    this.adaptiveBars = [];
+    this.currentAdaptiveBar = null;
+    this.pcHistogram = new Float32Array(12);
+    this.pcTotalWeight = 0;
+    this.detectedKeyPcs = null;
+    this.detectedKeyName = '';
+    this.lastKeyEstimateTime = -10;
 
     this.kobushiCount = 0;
     this.shakuriCount = 0;
@@ -107,8 +180,63 @@ export class KaraokeScoringEngine {
     this.voiceOnsetTime = -10;
   }
 
+  finalizeCurrentAdaptiveBar() {
+    if (!this.currentAdaptiveBar) return;
+    const bar = this.currentAdaptiveBar;
+    if (bar.end - bar.start >= 0.1) {
+      bar.duration = Number((bar.end - bar.start).toFixed(3));
+      this.adaptiveBars.push(bar);
+      if (this.adaptiveBars.length > 1200) {
+        this.adaptiveBars.splice(0, this.adaptiveBars.length - 1200);
+      }
+    }
+    this.currentAdaptiveBar = null;
+  }
+
+  updateAdaptiveBar(timeSec, dt, targetMidi, frameAcc) {
+    if (this.hasGuideNotes) return;
+    const bar = this.currentAdaptiveBar;
+    if (bar && bar.midi === targetMidi && (timeSec - bar.end) <= 0.14) {
+      bar.end = timeSec + dt;
+      bar.duration = bar.end - bar.start;
+      bar.accSum += frameAcc;
+      bar.count += 1;
+    } else {
+      this.finalizeCurrentAdaptiveBar();
+      this.currentAdaptiveBar = {
+        start: timeSec,
+        end: timeSec + dt,
+        duration: dt,
+        midi: targetMidi,
+        accSum: frameAcc,
+        count: 1,
+      };
+    }
+  }
+
   /**
-   * [C-3] Strict containment first; symmetric rest-gap grace only when between notes.
+   * Export captured real-time pitch bars (e.g. for sharing a YouTube pitch map to Cloudflare D1).
+   */
+  exportCapturedNotes() {
+    const all = [...this.adaptiveBars];
+    if (this.currentAdaptiveBar && (this.currentAdaptiveBar.end - this.currentAdaptiveBar.start) >= 0.14) {
+      all.push({
+        ...this.currentAdaptiveBar,
+        duration: Number((this.currentAdaptiveBar.end - this.currentAdaptiveBar.start).toFixed(3)),
+      });
+    }
+    return all
+      .filter((b) => (b.end - b.start) >= 0.14 && b.midi >= 36 && b.midi <= 96)
+      .map((b) => ({
+        start: Number(b.start.toFixed(3)),
+        end: Number(b.end.toFixed(3)),
+        duration: Number((b.end - b.start).toFixed(3)),
+        midi: Math.round(b.midi),
+      }));
+  }
+
+  /**
+   * Strict containment first; symmetric rest-gap grace only when between notes.
    */
   findActiveNoteIndex(timeSec) {
     if (!this.hasGuideNotes) return -1;
@@ -120,7 +248,6 @@ export class KaraokeScoringEngine {
       if (n.start > timeSec) break;
     }
 
-    // Rest-gap grace lookup (nearest note within ±70ms)
     let bestIdx = -1;
     let bestDist = 0.07;
     for (let i = 0; i < this.notes.length; i++) {
@@ -136,7 +263,6 @@ export class KaraokeScoringEngine {
   }
 
   ingestFrame({ timeSec, pitchHz, confidence = 0, rms = 0, db = -100 }) {
-    // [H-4] Handle backward seek cleanly (e.g. YouTube scrub bar)
     let dt = 0.016;
     if (this.lastFrameTime !== null) {
       const rawDt = timeSec - this.lastFrameTime;
@@ -144,6 +270,7 @@ export class KaraokeScoringEngine {
         this.recentWindow = [];
         this.prevVoiced = false;
         this.inVibrato = false;
+        this.finalizeCurrentAdaptiveBar();
         this.lastKobushiTime = timeSec - 10;
         this.lastShakuriTime = timeSec - 10;
         this.lastVibratoTime = timeSec - 10;
@@ -164,6 +291,9 @@ export class KaraokeScoringEngine {
       this.prevVoiced = false;
       this.inVibrato = false;
       this.activeNoteIdx = noteIdx;
+      if (this.currentAdaptiveBar && (timeSec - this.currentAdaptiveBar.end) > 0.14) {
+        this.finalizeCurrentAdaptiveBar();
+      }
       return {
         isVoiced: false,
         sungMidi: null,
@@ -181,11 +311,25 @@ export class KaraokeScoringEngine {
     this.voicedDurationSec += dt;
     if (this.rmsHistory.length < 30000) this.rmsHistory.push(db);
 
+    // Update 12-pitch-class histogram for automatic 24-key detection in YouTube adaptive mode
+    if (!this.hasGuideNotes && this.adaptiveScale === 'auto') {
+      const roundedPc = ((Math.round(rawMidi) % 12) + 12) % 12;
+      const w = dt * Math.min(1, confidence);
+      this.pcHistogram[roundedPc] += w;
+      this.pcTotalWeight += w;
+      if (this.pcTotalWeight >= 1.2 && (timeSec - this.lastKeyEstimateTime) >= 0.8) {
+        const est = estimateKeyFromHistogram(this.pcHistogram);
+        this.detectedKeyPcs = est.pcs;
+        this.detectedKeyName = est.label;
+        this.lastKeyEstimateTime = timeSec;
+      }
+    }
+
     let targetMidi;
     if (activeNote) {
       targetMidi = activeNote.midi + this.keyShift;
     } else if (!this.hasGuideNotes) {
-      targetMidi = nearestScaleMidi(rawMidi, this.adaptiveScale);
+      targetMidi = nearestPitchInSet(rawMidi, this.getActiveScalePitchClasses());
     } else {
       targetMidi = Math.round(rawMidi);
     }
@@ -194,23 +338,23 @@ export class KaraokeScoringEngine {
     const alignedMidi = targetMidi + diffSemitones;
     const absCents = Math.abs(diffSemitones) * 100;
 
-    // [C-4] Differentiated intonation curve: strict in adaptive scale mode, standard in guide-bar mode
     let frameAcc;
     let quality;
     if (!this.hasGuideNotes) {
       if (absCents <= 18) {
         frameAcc = 1.0;
         quality = 'perfect';
-      } else if (absCents <= 38) {
-        frameAcc = 0.85 - ((absCents - 18) / 20) * 0.45;
+      } else if (absCents <= 36) {
+        frameAcc = 0.84 - ((absCents - 18) / 18) * 0.44;
         quality = 'good';
-      } else if (absCents <= 55) {
-        frameAcc = 0.4 - ((absCents - 38) / 17) * 0.32;
+      } else if (absCents <= 52) {
+        frameAcc = 0.4 - ((absCents - 36) / 16) * 0.34;
         quality = 'close';
       } else {
         frameAcc = 0.05;
         quality = 'off';
       }
+      this.updateAdaptiveBar(timeSec, dt, targetMidi, frameAcc);
     } else if (absCents <= 35) {
       frameAcc = 1.0;
       quality = 'perfect';
@@ -236,12 +380,10 @@ export class KaraokeScoringEngine {
       const ns = this.noteStats[noteIdx];
       ns.hitScoreSum += frameAcc;
       ns.sampleCount += 1;
-      // [C-3] Record rhythm onset only on fresh phrase starts or fresh voice entries, symmetrically
       if (ns.firstVoiceTime === null && (ns.isPhraseStart || freshVoiceOnset)) {
         ns.firstVoiceTime = timeSec;
         const deltaSec = timeSec - activeNote.start;
         if (Math.abs(deltaSec) <= 0.25) {
-          // Early singing (deltaSec < 0) => positive (+前ノリ); late singing (deltaSec > 0) => negative (-後ろノリ)
           this.rhythmDeltas.push(-deltaSec);
         }
       }
@@ -259,7 +401,9 @@ export class KaraokeScoringEngine {
         rms,
         db,
         hasTarget: Boolean(activeNote) || !this.hasGuideNotes,
-        isLongNote: activeNote ? activeNote.duration >= 0.75 : false,
+        isLongNote: activeNote
+          ? activeNote.duration >= 0.75
+          : Boolean(this.currentAdaptiveBar && this.currentAdaptiveBar.duration >= 0.75),
         isOnsetTransition: activeNote ? (timeSec - activeNote.start) < 0.18 : false,
         inVibrato: this.inVibrato,
       });
@@ -298,12 +442,10 @@ export class KaraokeScoringEngine {
 
     let detectedEvent = null;
 
-    // Restrict ornament checks to frames belonging to the CURRENT note/target so melody intervals never trigger false positives
     const sameNoteSlice = (maxAgeSec) => win.filter(
       (p) => (timeSec - p.t) <= maxAgeSec && (this.hasGuideNotes ? p.noteIdx === noteIdx : Math.abs(p.targetMidi - targetMidi) <= 1),
     );
 
-    // 1. SHAKURI (しゃくり): upward scoop >= 0.95 semitones into target within 90-360ms near voice/note entry
     const sinceOnset = timeSec - this.voiceOnsetTime;
     const sinceNoteEntry = timeSec - this.noteEntryTime;
     if ((isNewNote || sinceOnset <= 0.42 || sinceNoteEntry <= 0.42) && timeSec - this.lastShakuriTime > 0.65) {
@@ -328,7 +470,6 @@ export class KaraokeScoringEngine {
       }
     }
 
-    // 2. KOBUSHI (こぶし): rapid inflection >= 1.15 semitones on same target and return within 120-380ms
     if (!detectedEvent && timeSec - this.lastKobushiTime > 0.75) {
       const kSlice = sameNoteSlice(0.38);
       if (kSlice.length >= 6) {
@@ -354,7 +495,6 @@ export class KaraokeScoringEngine {
       }
     }
 
-    // 3. VIBRATO (ビブラート): evaluated independently (4.2-8.2 Hz, 28-180 cents p2p, >= 0.38s)
     const vSlice = win.filter((p) => (timeSec - p.t) <= 0.58);
     if (vSlice.length >= 8) {
       const spanSec = vSlice[vSlice.length - 1].t - vSlice[0].t;
@@ -437,6 +577,7 @@ export class KaraokeScoringEngine {
   }
 
   computeFinalResult() {
+    this.finalizeCurrentAdaptiveBar();
     const totalFrames = this.frames.length;
     const singingDurationSec = Number(this.voicedDurationSec.toFixed(1));
 
@@ -459,6 +600,8 @@ export class KaraokeScoringEngine {
         rhythmOffset: 0,
         phraseGraph: this.getLivePhraseGraph(),
         missedNoteIndices: [],
+        capturedNotes: [],
+        detectedKeyName: this.detectedKeyName || '',
         singingDurationSec,
         grade: 'C',
       };
@@ -480,8 +623,6 @@ export class KaraokeScoringEngine {
     const pitchScore = Number(Math.min(40, Math.max(0, meanAcc * 40 * completionFactor)).toFixed(3));
 
     // 2. STABILITY (30.000 pts)
-    // Measure raw frame-to-frame pitch steadiness (normalized to 20ms step)
-    // In guide-bar mode, compare within the same noteIdx; in adaptive mode, compare ALL consecutive voiced frames so continuous pitch drifting is penalized!
     let diffSqSum = 0;
     let diffCount = 0;
     for (let i = 1; i < this.frames.length; i++) {
@@ -576,6 +717,8 @@ export class KaraokeScoringEngine {
       rhythmOffset,
       phraseGraph: this.getLivePhraseGraph(),
       missedNoteIndices,
+      capturedNotes: !this.hasGuideNotes ? this.exportCapturedNotes() : [],
+      detectedKeyName: this.detectedKeyName || '',
       singingDurationSec,
       grade,
     };

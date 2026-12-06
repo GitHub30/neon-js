@@ -217,9 +217,6 @@
           </svg>
         </button>
 
-        <!-- PWA Install Button (shown when installable) -->
-        <button type="button" class="btn btn-sm btn-secondary" id="btn-install-pwa" hidden>PWAインストール</button>
-
         <!-- Google One Tap Auth Slot -->
         <div id="auth-slot" class="auth-slot">
           <button type="button" class="btn btn-sm btn-primary" id="btn-google-login">Googleログイン</button>
@@ -296,7 +293,8 @@
             <div class="yt-scale-picker">
               <label for="yt-scale-select" id="yt-scale-label">ガイドスケール</label>
               <select id="yt-scale-select" class="select-input compact-select">
-                <option value="c_major" selected>Cメジャー / Aマイナー</option>
+                <option value="auto" selected>AI自動キー判定（おすすめ）</option>
+                <option value="c_major">Cメジャー / Aマイナー</option>
                 <option value="g_major">Gメジャー / Eマイナー</option>
                 <option value="f_major">Fメジャー / Dマイナー</option>
                 <option value="d_major">Dメジャー / Bマイナー</option>
@@ -510,6 +508,9 @@
       </div>
     </div>
   </footer>
+
+  <!-- Floating PWA Install Button (direct child of body so position:fixed anchors cleanly to viewport) -->
+  <button type="button" class="btn btn-sm btn-secondary pwa-fab" id="btn-install-pwa" hidden>PWAインストール</button>
 
   <!-- Google Sign-In Modal -->
   <div id="google-login-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-google-title" hidden>
