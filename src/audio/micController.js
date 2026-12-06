@@ -147,9 +147,9 @@ export class MicController {
       hpFilter.Q.value = 0.7;
 
       // Software analyser preamp (feeds ONLY the pitch detector, NEVER speakers -> zero feedback risk).
-      // 5.5x (+14.8 dB) compensates for Android UNPROCESSED mic headroom so quiet singing & speaker audio register.
+      // 8.0x (+18 dB) compensates for Android UNPROCESSED mic headroom so quiet singing & speaker audio register continuously.
       const preampGain = ctx.createGain();
-      preampGain.gain.value = mode === 'tab' ? 1.8 : (this.highSensitivity ? 5.5 : 2.2);
+      preampGain.gain.value = mode === 'tab' ? 2.0 : (this.highSensitivity ? 8.0 : 2.8);
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 4096;
@@ -204,6 +204,8 @@ export class MicController {
       this.magBuffer = new Float32Array(binCount);
       this.prefixScratch = new Float32Array(binCount + 32);
       this.excessScratch = new Float32Array(binCount + 1);
+      this.snrScratch = new Float32Array(binCount + 1);
+      this.medBufScratch = new Float32Array(16);
       this.echoWetGain = echoWetGain;
       this.monitorGain = monitorGain;
       this.mode = mode;
@@ -258,18 +260,18 @@ export class MicController {
 
     this.analyser.getFloatTimeDomainData(this.timeBuffer);
     const yin = detectPitchYIN(this.timeBuffer, this.audioCtx.sampleRate, {
-      rmsThreshold: this.highSensitivity ? 0.0022 : 0.004,
-      yinThreshold: this.highSensitivity ? 0.20 : 0.16,
-      maxCmndf: this.mode === 'tab' ? 0.45 : (this.highSensitivity ? 0.40 : 0.28),
+      rmsThreshold: this.highSensitivity ? 0.0018 : 0.0030,
+      yinThreshold: this.highSensitivity ? 0.20 : 0.17,
+      maxCmndf: this.mode === 'tab' ? 0.45 : (this.highSensitivity ? 0.42 : 0.34),
     });
 
     if (yin.pitchHz !== null) {
       return yin;
     }
 
-    // Native-FFT Harmonic Salience fallback for polyphonic speaker/tab audio where monophonic YIN returns null.
-    // Ambient broadband noise fails minPeakRatio and stays silent (zero fake bars).
-    if ((this.highSensitivity || this.mode === 'tab') && yin.rms >= 0.0045 && this.freqBuffer) {
+    // Native-FFT multi-harmonic median-floor fallback for polyphonic speaker/tab/breathy audio.
+    // Works in both normal & high-sensitivity modes; broadband room noise fails minHarmonicSnr.
+    if (yin.rms >= 0.0024 && this.freqBuffer) {
       this.analyser.getFloatFrequencyData(this.freqBuffer);
       const spec = detectPitchFromDbSpectrum(
         this.freqBuffer,
@@ -280,10 +282,12 @@ export class MicController {
           minMidi: 48,
           maxMidi: 86,
           stepMidi: 0.5,
-          minPeakRatio: 2.2,
-          minLocalSnr: this.mode === 'tab' ? 5.0 : 5.5,
+          minPeakRatio: 1.85,
+          minHarmonicSnr: this.mode === 'tab' ? 5.0 : (this.highSensitivity ? 5.4 : 6.0),
           _prefix: this.prefixScratch,
           _excess: this.excessScratch,
+          _snr: this.snrScratch,
+          _medBuf: this.medBufScratch,
         },
       );
       if (spec) {
@@ -319,6 +323,8 @@ export class MicController {
     this.magBuffer = null;
     this.prefixScratch = null;
     this.excessScratch = null;
+    this.snrScratch = null;
+    this.medBufScratch = null;
     this.echoWetGain = null;
     this.monitorGain = null;
     this.mode = 'mic';

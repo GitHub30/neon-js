@@ -386,5 +386,123 @@ test('YouTube adaptive pitch bars move vertically on glissandos & alternating se
   );
 });
 
+test('Live Blackman-window FFT fallback detects dense 7-chord speaker mix >=90% while rejecting pink/room noise', async () => {
+  const { fftRadix2, detectPitchFromDbSpectrum } = await import('../src/audio/spectralPitch.js');
+  const sr = 48000;
+  const n = 4096;
+  const blackman = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (2 * Math.PI * i) / (n - 1);
+    blackman[i] = 0.42 - 0.5 * Math.cos(x) + 0.08 * Math.cos(2 * x);
+  }
+  const saw = (f, t) => 0.4 * Math.sin(2 * Math.PI * f * t)
+    + 0.25 * Math.sin(4 * Math.PI * f * t)
+    + 0.15 * Math.sin(6 * Math.PI * f * t);
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+
+  const dbBins = new Float32Array(n / 2);
+  const magScratch = new Float32Array(n / 2);
+  const evalFrames = (fn, count = 20) => {
+    let hits = 0;
+    for (let f = 0; f < count; f++) {
+      const re = new Float32Array(n);
+      const im = new Float32Array(n);
+      for (let i = 0; i < n; i++) re[i] = fn((f * 2048 + i) / sr) * blackman[i];
+      fftRadix2(re, im);
+      for (let k = 0; k < n / 2; k++) {
+        const m = Math.hypot(re[k], im[k]) / (n * 0.42);
+        dbBins[k] = m > 1e-8 ? 20 * Math.log10(m) : -120;
+      }
+      if (detectPitchFromDbSpectrum(dbBins, magScratch, sr, n)) hits += 1;
+    }
+    return hits;
+  };
+
+  // Dense 7-note chorus + loud noise should pass almost every frame (old mean floor dropped ~47%!)
+  const chordHits = evalFrames((t) => {
+    let s = 0.08 * saw(midiToHz(74), t) + 0.14 * rand();
+    for (const m of [46, 53, 58, 61, 65, 68, 70]) s += 0.06 * saw(midiToHz(m), t);
+    return s;
+  });
+  assert.ok(chordHits >= 18, `Expected >=18/20 detections on dense 7-chord speaker mix, got ${chordHits}/20`);
+
+  // Broadband ambient noise must stay almost completely silent
+  const noiseHits = evalFrames((t) => 0.12 * rand() + 0.03 * rand() * Math.sin(t * 200));
+  assert.ok(noiseHits <= 1, `Ambient broadband noise should yield <=1/20 spurious frames, got ${noiseHits}/20`);
+});
+
+test('PitchStageRenderer actually paints visible adaptive bars across distinct vertical y positions', async () => {
+  const { PitchStageRenderer } = await import('../src/ui/pitchCanvas.js');
+  const drawnBars = [];
+  const makeCtx = () => ({
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: '',
+    textBaseline: '',
+    globalAlpha: 1,
+    setTransform() {},
+    clearRect() {},
+    createLinearGradient() { return { addColorStop() {} }; },
+    createRadialGradient() { return { addColorStop() {} }; },
+    fillRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    rect() {},
+    clip() {},
+    arc() {},
+    quadraticCurveTo() {},
+    roundRect(x, y, w, h) { this._last = { x, y, w, h }; },
+    fill() {
+      if (this._last && this._last.h >= 8 && this._last.h <= 14 && this._last.x >= 30) {
+        drawnBars.push({ ...this._last, color: this.fillStyle });
+      }
+      this._last = null;
+    },
+    stroke() {},
+    fillText() {},
+    measureText(s) { return { width: s.length * 6 }; },
+    setLineDash() {},
+    save() {},
+    restore() {},
+  });
+  const staffCtx = makeCtx();
+  const fakeCanvas = {
+    width: 0,
+    height: 0,
+    getBoundingClientRect: () => ({ width: 353, height: 112 }),
+    getContext: () => staffCtx,
+  };
+  const origWin = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  try {
+    const song = { songId: 'yt:drawtest', source: 'youtube', title: 'Test', durationSec: 30, notes: [], lyrics: [] };
+    const eng = new KaraokeScoringEngine(song, { adaptiveScale: 'c_major' });
+    const seq = [60, 64, 67, 72]; // C4, E4, G4, C5 (+12 semitones climb!)
+    let lastFrame = null;
+    for (let t = 0; t < 2.4; t += 0.02) {
+      const m = seq[Math.min(3, Math.floor(t / 0.6))];
+      lastFrame = eng.ingestFrame({ timeSec: t, pitchHz: midiToHz(m), confidence: 0.92, rms: 0.06, db: -24 });
+    }
+    const renderer = new PitchStageRenderer(fakeCanvas, null, null);
+    renderer.reset(song);
+    renderer.renderPitchStaff(2.4, 0.016, song, eng, lastFrame, 0, null, 0.06, '', '', '');
+    assert.ok(drawnBars.length >= 4, `Expected >=4 drawn adaptive pitch bars, got ${drawnBars.length}`);
+    const ys = drawnBars.map((b) => b.y);
+    const spreadY = Math.max(...ys) - Math.min(...ys);
+    assert.ok(spreadY >= 35, `Expected dramatic vertical bar spread >=35px across C4-C5, got ${spreadY.toFixed(1)}px`);
+  } finally {
+    globalThis.window = origWin;
+  }
+});
+
+
 
 

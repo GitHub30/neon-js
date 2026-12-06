@@ -112,6 +112,8 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
   const stepMidi = opts.stepMidi ?? 1.0;
   const minPeakRatio = opts.minPeakRatio ?? 2.1;
   const minLocalSnr = opts.minLocalSnr ?? 5.2;
+  const minHarmonicSnr = opts.minHarmonicSnr ?? 0;
+  const useMedianFloor = Boolean(opts.useMedianFloor);
   const centerPriorMidi = opts.centerPriorMidi ?? 68; // G#4 (balanced pop/vocaloid range)
   const topK = opts.topK ?? 3;
   const halfBins = Math.min(mag.length - 1, fftSize >> 1);
@@ -129,45 +131,77 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
     return { best: null, candidates: [], peakRatio: 0, maxLocalSnr: 0 };
   }
 
-  // O(N) prefix-sum local baseline whitening (excluding ±2 Hann mainlobe bins around k):
-  // Rayleigh broadband noise peaks stay <= ~4.5x local baseline, while real vocals/melodies reach 12-650x!
-  const winRadius = Math.max(6, Math.min(14, Math.round(100 / binHz)));
-  const startP = Math.max(0, minBin - winRadius);
-  const endP = Math.min(halfBins, maxBin + winRadius);
-  const lenP = endP - startP + 1;
-  const prefix = opts._prefix && opts._prefix.length >= lenP + 1
-    ? opts._prefix
-    : new Float32Array(lenP + 1);
-  prefix[0] = 0;
-  for (let i = 0; i < lenP; i++) {
-    const v = mag[startP + i];
-    prefix[i + 1] = prefix[i] + (Number.isFinite(v) && v > 0 ? v : 0);
-  }
-
   const excess = opts._excess && opts._excess.length >= halfBins + 1
     ? opts._excess
     : new Float32Array(halfBins + 1);
+  const snrArr = useMedianFloor
+    ? (opts._snr && opts._snr.length >= halfBins + 1 ? opts._snr : new Float32Array(halfBins + 1))
+    : null;
   let totalExcess = 0;
   let maxLocalSnr = 0;
-  const guard = 2;
-  for (let k = minBin; k <= maxBin; k++) {
-    const lo = Math.max(startP, k - winRadius) - startP;
-    const hi = Math.min(endP, k + winRadius) - startP;
-    const gLo = Math.max(startP, k - guard) - startP;
-    const gHi = Math.min(endP, k + guard) - startP;
-    const outerSum = (prefix[hi + 1] - prefix[lo]) - (prefix[gHi + 1] - prefix[gLo]);
-    const outerCount = (hi - lo + 1) - (gHi - gLo + 1);
-    const localAvg = outerCount > 0 ? outerSum / outerCount : 0;
-    const snr = localAvg > 1e-10 ? mag[k] / localAvg : 0;
-    if (snr > maxLocalSnr) maxLocalSnr = snr;
 
-    const raw = mag[k] - localAvg * 1.35;
-    const val = raw > 0 ? Math.sqrt(raw) : 0;
-    excess[k] = val;
-    totalExcess += val;
+  if (useMedianFloor) {
+    // Strided 45th-percentile local noise floor (excludes ±2 Blackman mainlobe & ignores neighboring chord harmonics!)
+    const sb = opts._medBuf || new Float32Array(16);
+    for (let k = minBin; k <= maxBin; k++) {
+      let len = 0;
+      for (let d = 3; d <= 17; d += 2) {
+        if (k - d >= 2) sb[len++] = mag[k - d];
+        if (k + d <= halfBins) sb[len++] = mag[k + d];
+      }
+      for (let i = 1; i < len; i++) {
+        const v = sb[i];
+        let j = i - 1;
+        while (j >= 0 && sb[j] > v) {
+          sb[j + 1] = sb[j];
+          j -= 1;
+        }
+        sb[j + 1] = v;
+      }
+      const fl = len > 0 ? sb[Math.floor(len * 0.45)] : 0;
+      const snr = fl > 1e-10 ? Math.min(25, mag[k] / fl) : 0;
+      snrArr[k] = snr;
+      if (snr > maxLocalSnr) maxLocalSnr = snr;
+      const raw = mag[k] - fl * 1.35;
+      const val = raw > 0 ? Math.sqrt(raw) : 0;
+      excess[k] = val;
+      totalExcess += val;
+    }
+  } else {
+    // O(N) prefix-sum local baseline whitening (excluding ±2 Hann mainlobe bins around k)
+    const winRadius = Math.max(6, Math.min(14, Math.round(100 / binHz)));
+    const startP = Math.max(0, minBin - winRadius);
+    const endP = Math.min(halfBins, maxBin + winRadius);
+    const lenP = endP - startP + 1;
+    const prefix = opts._prefix && opts._prefix.length >= lenP + 1
+      ? opts._prefix
+      : new Float32Array(lenP + 1);
+    prefix[0] = 0;
+    for (let i = 0; i < lenP; i++) {
+      const v = mag[startP + i];
+      prefix[i + 1] = prefix[i] + (Number.isFinite(v) && v > 0 ? v : 0);
+    }
+
+    const guard = 2;
+    for (let k = minBin; k <= maxBin; k++) {
+      const lo = Math.max(startP, k - winRadius) - startP;
+      const hi = Math.min(endP, k + winRadius) - startP;
+      const gLo = Math.max(startP, k - guard) - startP;
+      const gHi = Math.min(endP, k + guard) - startP;
+      const outerSum = (prefix[hi + 1] - prefix[lo]) - (prefix[gHi + 1] - prefix[gLo]);
+      const outerCount = (hi - lo + 1) - (gHi - gLo + 1);
+      const localAvg = outerCount > 0 ? outerSum / outerCount : 0;
+      const snr = localAvg > 1e-10 ? mag[k] / localAvg : 0;
+      if (snr > maxLocalSnr) maxLocalSnr = snr;
+
+      const raw = mag[k] - localAvg * 1.35;
+      const val = raw > 0 ? Math.sqrt(raw) : 0;
+      excess[k] = val;
+      totalExcess += val;
+    }
   }
 
-  if (totalExcess <= 1e-6 || maxLocalSnr < minLocalSnr) {
+  if (totalExcess <= 1e-6 || (!useMedianFloor && maxLocalSnr < minLocalSnr)) {
     return { best: null, candidates: [], peakRatio: 0, maxLocalSnr };
   }
 
@@ -176,11 +210,13 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
   let scoreSum = 0;
   let bestIdx = -1;
   let bestScore = 0;
+  let bestHarmSnr = 0;
 
   for (let idx = 0; idx < count; idx++) {
     const midi = minMidi + idx * stepMidi;
     const f0 = 440 * Math.pow(2, (midi - 69) / 12);
     let s = 0;
+    let hSnr = 0;
     let h1 = 0;
     let h2 = 0;
 
@@ -200,6 +236,13 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
         if (right > peak) peak = right;
       }
 
+      if (snrArr && h < 3) {
+        let spk = snrArr[b];
+        if (b - 1 >= minBin && snrArr[b - 1] > spk) spk = snrArr[b - 1];
+        if (b + 1 <= maxBin && snrArr[b + 1] > spk) spk = snrArr[b + 1];
+        hSnr += Math.max(0, spk - 1.4) * (h === 0 ? 1.0 : h === 1 ? 0.75 : 0.5);
+      }
+
       if (h === 0) h1 = peak;
       else if (h === 1) h2 = peak;
       s += peak * HARMONIC_WEIGHTS[h];
@@ -214,13 +257,14 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
 
     // Gentle melody register preference (keeps lead vocals above bass accompaniment)
     const regDist = Math.min(1, Math.abs(midi - centerPriorMidi) / 26);
-    s *= 1.0 - 0.16 * regDist;
+    s *= 1.0 - 0.18 * regDist;
 
     scores[idx] = s;
     scoreSum += s;
     if (s > bestScore) {
       bestScore = s;
       bestIdx = idx;
+      bestHarmSnr = hSnr;
     }
   }
 
@@ -228,6 +272,9 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
   const peakRatio = meanScore > 1e-9 ? bestScore / meanScore : 0;
 
   if (bestIdx < 0 || peakRatio < minPeakRatio) {
+    return { best: null, candidates: [], peakRatio, maxLocalSnr };
+  }
+  if (useMedianFloor && minHarmonicSnr > 0 && bestHarmSnr < minHarmonicSnr) {
     return { best: null, candidates: [], peakRatio, maxLocalSnr };
   }
 
@@ -244,8 +291,10 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
     }
   }
 
-  const snrNorm = Math.min(1, Math.max(0, (maxLocalSnr - minLocalSnr) / 14));
-  const confidence = Math.max(0.45, Math.min(0.92, 0.45 + snrNorm * 0.47));
+  const snrBasis = useMedianFloor ? bestHarmSnr : maxLocalSnr;
+  const snrFloor = useMedianFloor ? minHarmonicSnr : minLocalSnr;
+  const snrNorm = Math.min(1, Math.max(0, (snrBasis - snrFloor) / 14));
+  const confidence = Math.max(0.46, Math.min(0.92, 0.46 + snrNorm * 0.46));
   const best = {
     midi: refinedMidi,
     pitchHz: 440 * Math.pow(2, (refinedMidi - 69) / 12),
@@ -271,11 +320,13 @@ export function computeSpectralPitchCandidates(mag, sampleRate, fftSize, opts = 
     if (candidates.length > topK) candidates.length = topK;
   }
 
-  return { best, candidates, peakRatio };
+  return { best, candidates, peakRatio, maxLocalSnr };
 }
 
 /**
  * Convenience wrapper for Web Audio AnalyserNode.getFloatFrequencyData() dB buffers.
+ * Uses strided 45th-percentile median floor + multi-harmonic SNR to stay locked on
+ * dense Blackman-windowed speaker/reverb karaoke mixes while rejecting room noise.
  */
 export function detectPitchFromDbSpectrum(dbBins, magScratch, sampleRate, fftSize, opts = {}) {
   const len = Math.min(dbBins.length, magScratch.length);
@@ -286,13 +337,17 @@ export function detectPitchFromDbSpectrum(dbBins, magScratch, sampleRate, fftSiz
   }
   const res = computeSpectralPitchCandidates(magScratch, sampleRate, fftSize, {
     minMidi: opts.minMidi ?? 48,
-    maxMidi: opts.maxMidi ?? 84,
+    maxMidi: opts.maxMidi ?? 86,
     stepMidi: opts.stepMidi ?? 0.5,
-    minPeakRatio: opts.minPeakRatio ?? 2.2,
-    minLocalSnr: opts.minLocalSnr ?? 5.4,
+    minPeakRatio: opts.minPeakRatio ?? 1.85,
+    minHarmonicSnr: opts.minHarmonicSnr ?? 5.6,
+    useMedianFloor: true,
+    centerPriorMidi: opts.centerPriorMidi ?? 70,
     topK: 1,
     _prefix: opts._prefix,
     _excess: opts._excess,
+    _snr: opts._snr,
+    _medBuf: opts._medBuf,
   });
   return res.best;
 }

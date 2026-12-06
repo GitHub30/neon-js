@@ -93,6 +93,7 @@ export class PitchStageRenderer {
     showAmbientBg = true,
     emptyHint = '',
     statusOverlay = '',
+    boostHint = '',
   }) {
     const nowMs = performance.now();
     const dt = this.lastRenderMs === null ? 0.016 : Math.max(0.004, Math.min(0.05, (nowMs - this.lastRenderMs) / 1000));
@@ -102,7 +103,7 @@ export class PitchStageRenderer {
       this.renderAmbientBg(timeSec, micRms, frameResult);
     }
     if (this.staffCanvas && this.staffCtx) {
-      this.renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, micRms, emptyHint, statusOverlay);
+      this.renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, micRms, emptyHint, statusOverlay, boostHint);
     }
     if (this.sparkCanvas && this.sparkCtx) {
       this.renderSparkline(engine);
@@ -148,7 +149,7 @@ export class PitchStageRenderer {
     ctx.restore();
   }
 
-  renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, micRms = 0, emptyHint = '', statusOverlay = '') {
+  renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, micRms = 0, emptyHint = '', statusOverlay = '', boostHint = '') {
     const { w, h } = this.syncCanvasSize(this.staffCanvas);
     if (!w || !h) return;
     const ctx = this.staffCtx;
@@ -382,6 +383,7 @@ export class PitchStageRenderer {
     } else {
       // 3B. Vivid real-time JOYSOUND horizontal pitch bars filling the left 72% of the staff!
       const adaptiveBars = engine?.adaptiveBars || [];
+      let visibleBarCount = 0;
       let prevBarEndX = null;
       let prevBarCenterY = null;
       for (const bar of adaptiveBars) {
@@ -389,6 +391,7 @@ export class PitchStageRenderer {
         const rawX1 = timeToX(bar.start);
         const rawX2 = Math.min(playheadX, timeToX(bar.end));
         if (rawX2 <= rulerW) continue;
+        visibleBarCount += 1;
         const visX1 = Math.max(rulerW, rawX1);
         const bw = rawX1 < rulerW ? Math.max(1, rawX2 - rulerW) : Math.max(7, rawX2 - visX1);
         const x1 = rawX1 < rulerW ? rulerW : Math.max(rulerW, rawX2 - bw);
@@ -468,19 +471,41 @@ export class PitchStageRenderer {
         ctx.lineWidth = 1.1;
         ctx.stroke();
         ctx.restore();
-      } else if (adaptiveBars.length === 0 && !statusOverlay) {
-        const hintText = emptyHint || '♪ 歌うとあなたの声に合わせて音程バーが上下に動きます';
+      } else if (visibleBarCount === 0 && !statusOverlay) {
         ctx.save();
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.78)';
-        ctx.font = '600 10.5px system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(
-          hintText,
-          rulerW + (playheadX - rulerW) * 0.5,
-          staffBottom * 0.5,
-          Math.max(80, playheadX - rulerW - 14),
-        );
+        if (boostHint) {
+          // One-tap cyan pill when High Sensitivity was turned OFF and mic is hearing silence (e.g. Android AEC)
+          const label = `🎤 ${boostHint}`;
+          ctx.font = '700 10.5px system-ui, sans-serif';
+          const maxPillW = Math.max(110, playheadX - rulerW - 14);
+          const pillW = Math.min(maxPillW, ctx.measureText(label).width + 20);
+          const pillH = 26;
+          const px = rulerW + (playheadX - rulerW - pillW) * 0.5;
+          const py = (staffBottom - pillH) * 0.5;
+          ctx.fillStyle = 'rgba(8, 25, 42, 0.92)';
+          ctx.beginPath();
+          ctx.roundRect(px, py, pillW, pillH, 999);
+          ctx.fill();
+          ctx.strokeStyle = '#00D4FF';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+          ctx.fillStyle = '#67E8F9';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, px + pillW * 0.5, py + pillH * 0.5 + 0.5, pillW - 14);
+        } else {
+          const hintText = emptyHint || '♪ 歌うとあなたの声に合わせて音程バーが上下に動きます';
+          ctx.fillStyle = adaptiveBars.length === 0 ? 'rgba(203, 213, 225, 0.78)' : 'rgba(148, 163, 184, 0.55)';
+          ctx.font = '600 10.5px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(
+            hintText,
+            rulerW + (playheadX - rulerW) * 0.5,
+            staffBottom * 0.5,
+            Math.max(80, playheadX - rulerW - 14),
+          );
+        }
         ctx.restore();
       }
 
@@ -657,7 +682,7 @@ export class PitchStageRenderer {
       ctx.restore();
     }
 
-    // 9. Top-Right Staff Mode Badge (AI Key Detection / Shared Pitch Map status)
+    // 9. Top-Right Staff Mode Badge (AI Key Detection / Shared Pitch Map status + live mic signal dot)
     if (song?.source === 'youtube' || (song?.source === 'upload' && isAdaptiveMode)) {
       const badgeText = !isAdaptiveMode
         ? `MAP · ${notes.length}`
@@ -665,19 +690,30 @@ export class PitchStageRenderer {
       ctx.save();
       ctx.font = '700 10px ui-monospace, monospace';
       const tw = ctx.measureText(badgeText).width;
-      const bx = w - tw - 18;
+      const dotSpace = isAdaptiveMode ? 10 : 0;
+      const bx = w - tw - dotSpace - 18;
       const by = 6;
       ctx.fillStyle = 'rgba(7, 11, 18, 0.78)';
       ctx.beginPath();
-      ctx.roundRect(bx, by, tw + 12, 18, 5);
+      ctx.roundRect(bx, by, tw + dotSpace + 12, 18, 5);
       ctx.fill();
       ctx.strokeStyle = !isAdaptiveMode ? 'rgba(0, 229, 153, 0.65)' : 'rgba(0, 212, 255, 0.55)';
       ctx.lineWidth = 1;
       ctx.stroke();
+      if (isAdaptiveMode) {
+        ctx.beginPath();
+        ctx.arc(bx + 8, by + 9, 3, 0, Math.PI * 2);
+        ctx.fillStyle = frameResult?.isVoiced
+          ? '#00E599'
+          : micRms >= 0.0012
+            ? '#F5B700'
+            : 'rgba(148, 163, 184, 0.45)';
+        ctx.fill();
+      }
       ctx.fillStyle = !isAdaptiveMode ? '#00E599' : '#00D4FF';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(badgeText, bx + 6, by + 9.5);
+      ctx.fillText(badgeText, bx + dotSpace + 6, by + 9.5);
       ctx.restore();
     }
 

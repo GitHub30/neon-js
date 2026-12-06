@@ -1289,6 +1289,9 @@ function startStageLoop() {
       ...micSample,
     });
 
+    const boostHint = !state.demoSingerMode && !statusOverlay && !state.highSensitivity && micSample.rms < 0.0025
+      ? t.stageTapBoost
+      : '';
     const bgHidden = document.getElementById('stage-bg-canvas').hidden;
     state.renderer.renderFrame({
       timeSec: tSec,
@@ -1301,6 +1304,7 @@ function startStageLoop() {
       showAmbientBg: !bgHidden,
       emptyHint: t.stageLiveHint,
       statusOverlay,
+      boostHint,
     });
 
     setText('stage-timer', `${formatTime(tSec)} / ${formatTime(dur)}`);
@@ -1732,6 +1736,18 @@ function bindEvents() {
     }
     if (!state.mic?.active && state.stagePlaying) {
       await ensureMicReady();
+      return;
+    }
+    if (state.mic?.active && state.mic.mode === 'mic' && !state.highSensitivity && state.stagePlaying) {
+      state.highSensitivity = true;
+      const chk = document.getElementById('chk-mic-boost');
+      if (chk) chk.checked = true;
+      try {
+        await state.mic.setHighSensitivity(true);
+      } catch {
+        state.highSensitivity = false;
+        if (chk) chk.checked = false;
+      }
     }
   };
   document.getElementById('pitch-staff-canvas')?.addEventListener('click', resumeOrReconnectMic);

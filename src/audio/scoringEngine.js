@@ -335,7 +335,7 @@ export class KaraokeScoringEngine {
     this.lastFrameTime = timeSec;
 
     const rawMidi = pitchHz && confidence >= 0.36 ? hzToMidi(pitchHz) : null;
-    const isVoiced = rawMidi !== null && rms >= 0.0020;
+    const isVoiced = rawMidi !== null && rms >= 0.0016;
 
     const noteIdx = this.findActiveNoteIndex(timeSec);
     const activeNote = noteIdx >= 0 ? this.notes[noteIdx] : null;
