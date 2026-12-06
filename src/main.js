@@ -890,11 +890,14 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   // Auto-load synced LRC lyrics (via LRCLIB proxy) for YouTube & uploaded tracks without custom .lrc
   if ((song.source === 'youtube' || song.source === 'upload') && (!song.lyrics || song.lyrics.length === 0) && song.title) {
     const loadForSongId = song.songId;
-    const lyricsQuery = song.title
-      .replace(/初音ミクオリジナル曲|ボーカロイド|ボカロオリジナル|オリジナル曲|VOCALOID/gi, ' ')
-      .replace(/[「」『』【】\[\]()（）]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim() || song.title;
+    // Keep 【】/[]/() brackets intact so Worker /api/lyrics cleanly strips 【カラオケ】 / (Official MV) tags
+    const lyricsQuery = song.source === 'upload'
+      ? (song.title
+          .replace(/オリジナル曲|ボーカロイド|ボカロ|VOCALOID/gi, ' ')
+          .replace(/[「」『』]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim() || song.title)
+      : song.title;
     fetchSyncedLyrics(lyricsQuery)
       .then(async (res) => {
         if (!res?.found || !res.syncedLyrics || state.activeSong?.songId !== loadForSongId) return;
