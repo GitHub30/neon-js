@@ -1,0 +1,25 @@
+# NEON SCORE — JOYSOUND-Style Real-Time Karaoke Pitch Scoring Web App
+
+> Free, privacy-first browser karaoke scoring studio inspired by JOYSOUND Bunseki Saiten AI+. Sing with built-in songs, YouTube videos, or local audio/video uploads, receive real-time 60fps pitch-bar visual feedback and a 5-axis 100-point breakdown plus AI Bonus, and compete on the live National Ranking leaderboard.
+
+## Core Capabilities
+- **Real-Time Pitch Tracking**: Client-side Web Audio API YIN fundamental frequency ($f_0$) detector (80 Hz–1100 Hz) running locally in the browser; raw microphone audio never leaves the user's device.
+- **5-Axis JOYSOUND-Style Scoring Rubric (100.000 pts)**:
+  1. Pitch Accuracy (音程): 40 points
+  2. Stability (安定感): 30 points
+  3. Expression / Dynamics (抑揚): 15 points
+  4. Long Tone (ロングトーン): 10 points
+  5. Vocal Techniques (テクニック): 5 points (Kobushi こぶし, Shakuri しゃくり, Vibrato ビブラート)
+  6. AI Sensitivity Bonus (AI感性ボーナス): up to +10.000 points (total capped at 100.000)
+- **Diagnostic Analytics**: 3×3 Vibrato Type Matrix (Speed × Depth), 7-bar Rhythm Groove Gauge (Laid-back 後ろノリ to Rushing 前ノリ), phrase-by-phrase accuracy sparkline, and localized AI critique.
+- **Song Sources**:
+  - Built-in public-domain karaoke catalog with synchronized MIDI pitch guides & ruby/furigana lyrics
+  - YouTube Data API v3 search & direct YouTube URL playback
+  - Local MP3/WAV/M4A/OGG/MP4/WebM file upload with automatic browser-side melody pitch extraction, optional LRC lyrics import, and stereo center-channel vocal cut
+- **National Ranking & Authentication**: Live Cloudflare Workers + D1 leaderboard with optional Google One Tap (FedCM) verified sign-in.
+- **Multilingual & Accessible**: Full UI in Japanese (ja), English (en), Chinese (zh), Korean (ko), and Vietnamese (vi), Light/Dark modes, and Fullscreen PWA installability.
+
+## Links
+- Live App: https://github30.github.io/neon-js/
+- Extended Documentation: https://github30.github.io/neon-js/llms-full.txt
+- Source Repository: https://github.com/GitHub30/neon-js

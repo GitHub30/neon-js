@@ -1,0 +1,16 @@
+name = "neon-js-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "neon-js-db"
+database_id = "c3625208-6bca-46c3-869e-d1141566b407"
+
+[vars]
+GOOGLE_OAUTH_CLIENT_ID = "628607829305-vaq4a7km6nbpht6jgoll3h6m8t5uhe21.apps.googleusercontent.com"
+ALLOWED_ORIGINS = "https://github30.github.io"
+
+[env.dev.vars]
+GOOGLE_OAUTH_CLIENT_ID = "628607829305-vaq4a7km6nbpht6jgoll3h6m8t5uhe21.apps.googleusercontent.com"
+ALLOWED_ORIGINS = "https://github30.github.io,http://localhost:4173,http://localhost:5173,http://127.0.0.1:4173,http://127.0.0.1:5173"

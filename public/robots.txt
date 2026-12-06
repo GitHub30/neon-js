@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+
+# AI & Search Answer Engine Discovery
+# LLMs.txt: https://github30.github.io/neon-js/llms.txt
+# Full LLMs.txt: https://github30.github.io/neon-js/llms-full.txt
+Sitemap: https://github30.github.io/neon-js/sitemap.xml

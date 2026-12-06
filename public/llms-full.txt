@@ -1,0 +1,41 @@
+# NEON SCORE — Complete Technical & Product Reference (llms-full.txt)
+
+URL: https://github30.github.io/neon-js/
+Repository: https://github.com/GitHub30/neon-js
+Category: Browser-based Karaoke Scoring / Vocal Pitch Analysis / Fullscreen PWA
+Supported Languages: Japanese (`ja`), English (`en`), Simplified Chinese (`zh`), Korean (`ko`), Vietnamese (`vi`)
+
+## Overview
+NEON SCORE is a zero-install, browser-native karaoke vocal analysis and scoring application modeled after Japanese JOYSOUND Bunseki Saiten (分析採点マスター / 分析採点AI+). All microphone audio capture, pitch detection, vibrato/kobushi/shakuri classification, and local media melody extraction happen locally on the user's device via the Web Audio API.
+
+## Scoring Algorithm Specification
+Scores are computed to 3 decimal places (e.g., `97.343 / 100.000`) from six components:
+
+| Axis | Japanese Label | Max Points | Measurement Basis |
+| --- | --- | --- | --- |
+| Pitch Accuracy | 音程 | 40.000 | Frame-weighted semitone/cent error between sung $f_0$ and target pitch guide (octave-tolerant for vocal range) |
+| Stability | 安定感 | 30.000 | Pitch jitter standard deviation on sustained notes and vocal steadiness |
+| Expression / Dynamics | 抑揚 | 15.000 | RMS loudness dynamic range across song phrases (piano to forte contrast) |
+| Long Tone | ロングトーン | 10.000 | Pitch steadiness and breath sustain on notes held ≥ 0.75 seconds |
+| Technique | テクニック | 5.000 | Weighted count and quality of Kobushi, Shakuri, and Vibrato detections |
+| AI Sensitivity Bonus | AI感性ボーナス | +10.000 | Expressive synergy bonus combining dynamics, vibrato quality, and phrase smoothness (total clamped to 100.000) |
+
+### Technique Detection Thresholds
+- **Vibrato (ビブラート)**: Periodic pitch oscillation between 4.2 Hz and 8.2 Hz with 28–180 cents amplitude sustained for ≥ 380 ms. Classified into a 3×3 Vibrato Type Matrix: Speed (`Fast`, `Standard`, `Slow`) × Depth (`Shallow`, `Standard`, `Deep`).
+- **Shakuri (しゃくり)**: Smooth upward pitch scoop ≥ 1.0 semitone approaching a stable target note within 80–350 ms of phrase/note onset.
+- **Kobushi (こぶし)**: Rapid pitch ornament rising or dipping ≥ 1.2 semitones and returning within 120–380 ms.
+- **Rhythm Groove (リズム)**: 7-level onset timing balance from Laid-back (`後ろノリ`) to Center (`ジャスト`) to Rushing (`前ノリ`).
+
+## Privacy & Architecture
+- **Local Audio Processing**: Microphone PCM buffers never leave the client browser.
+- **National Ranking Backend**: Powered by Cloudflare Workers and Cloudflare D1 (APAC region), storing only structured numeric scores, song identifiers, and display names.
+- **Google One Tap Authentication**: Uses Google Identity Services with RS256 JWKS cryptographic token verification on the backend; guest play is also supported without signing in.
+- **Fullscreen PWA**: Supports `display: fullscreen`, offline shell caching via Service Worker, responsive Light/Dark themes, and desktop/mobile installability.
+
+## Frequently Asked Questions
+- **Q: Is NEON SCORE free to use?**
+  A: Yes, completely free directly in modern desktop and mobile browsers without installing native apps.
+- **Q: Can I sing along to YouTube videos or my own MP3/MP4 files?**
+  A: Yes. You can search YouTube karaoke videos, paste any YouTube URL, or drag-and-drop local audio/video files (MP3, WAV, M4A, OGG, MP4, WebM). Local files are analyzed in-browser to extract melody pitch guide bars and optionally apply stereo center-channel vocal cut.
+- **Q: Does NEON SCORE upload my voice recording?**
+  A: No. Microphone audio is analyzed in real time strictly inside your browser using the Web Audio API and is never uploaded to any server.
