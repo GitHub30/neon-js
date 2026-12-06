@@ -140,6 +140,12 @@ export class MicController {
 
       const source = ctx.createMediaStreamSource(stream);
 
+      // 95Hz highpass filter removes 50/60Hz charger/AC hum & handling thumps before pitch analysis
+      const hpFilter = ctx.createBiquadFilter();
+      hpFilter.type = 'highpass';
+      hpFilter.frequency.value = 95;
+      hpFilter.Q.value = 0.7;
+
       // Software analyser preamp (feeds ONLY the pitch detector, NEVER speakers -> zero feedback risk).
       // 5.5x (+14.8 dB) compensates for Android UNPROCESSED mic headroom so quiet singing & speaker audio register.
       const preampGain = ctx.createGain();
@@ -149,7 +155,8 @@ export class MicController {
       analyser.fftSize = 4096;
       analyser.smoothingTimeConstant = 0;
 
-      source.connect(preampGain);
+      source.connect(hpFilter);
+      hpFilter.connect(preampGain);
       preampGain.connect(analyser);
 
       let echoWetGain = null;

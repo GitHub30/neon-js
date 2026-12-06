@@ -137,8 +137,7 @@ export class KaraokeScoringEngine {
     // Real-time YouTube adaptive pitch bars & automatic 24-key detection
     this.adaptiveBars = [];
     this.currentAdaptiveBar = null;
-    this.pendingBarMidi = null;
-    this.pendingBarFrames = 0;
+    this.offBarFrames = 0;
     this.pcHistogram = new Float32Array(12);
     this.pcTotalWeight = 0;
     this.detectedKeyPcs = null;
@@ -203,8 +202,7 @@ export class KaraokeScoringEngine {
       }
     }
     this.currentAdaptiveBar = null;
-    this.pendingBarMidi = null;
-    this.pendingBarFrames = 0;
+    this.offBarFrames = 0;
   }
 
   updateAdaptiveBar(timeSec, dt, targetMidi, frameAcc) {
@@ -221,8 +219,7 @@ export class KaraokeScoringEngine {
         accSum: frameAcc,
         count: 1,
       };
-      this.pendingBarMidi = null;
-      this.pendingBarFrames = 0;
+      this.offBarFrames = 0;
       return;
     }
 
@@ -245,20 +242,14 @@ export class KaraokeScoringEngine {
       bar.duration = bar.end - bar.start;
       bar.accSum += frameAcc;
       bar.count += 1;
-      this.pendingBarMidi = null;
-      this.pendingBarFrames = 0;
+      this.offBarFrames = 0;
       return;
     }
 
-    // 2-frame hysteresis so single-frame vibrato/AEC flickers never shatter a held JOYSOUND pitch bar
-    if (this.pendingBarMidi === targetMidi) {
-      this.pendingBarFrames += 1;
-    } else {
-      this.pendingBarMidi = targetMidi;
-      this.pendingBarFrames = 1;
-    }
-
-    if (this.pendingBarFrames >= 2) {
+    // Absorb an isolated 1-frame spike (e.g. 52 -> 59 -> 52), but switch immediately once
+    // 2 consecutive frames leave bar.midi (so glissandos & alternating 56/57 vibrato never stall on 52!)
+    this.offBarFrames += 1;
+    if (this.offBarFrames >= 2) {
       this.finalizeCurrentAdaptiveBar();
       this.currentAdaptiveBar = {
         start: Math.max(0, timeSec - dt),
@@ -269,7 +260,6 @@ export class KaraokeScoringEngine {
         count: 1,
       };
     } else {
-      // Absorb single-frame glitch into current bar
       bar.end = Math.max(bar.end, timeSec + dt);
       bar.duration = bar.end - bar.start;
       bar.accSum += frameAcc;

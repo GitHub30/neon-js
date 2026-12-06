@@ -29,6 +29,7 @@ export class PitchStageRenderer {
     this.rmsTrail = [];
     this.lastEventCount = 0;
     this.centerMidi = 65;
+    this.hasLockedInitialMidi = false;
     this.windowSec = 6.2;
     this.playheadRatio = 0.30;
     this.lastRenderMs = null;
@@ -42,8 +43,10 @@ export class PitchStageRenderer {
     if (song?.notes?.length) {
       const sorted = song.notes.map((n) => n.midi).sort((a, b) => a - b);
       this.centerMidi = sorted[Math.floor(sorted.length / 2)];
+      this.hasLockedInitialMidi = true;
     } else {
       this.centerMidi = 64;
+      this.hasLockedInitialMidi = false;
     }
   }
 
@@ -162,50 +165,75 @@ export class PitchStageRenderer {
     if (lastRms && timeSec < lastRms.t - 0.35) {
       this.rmsTrail = [];
     }
+    const notes = engine?.notes?.length ? engine.notes : (song?.notes || []);
+    const isAdaptiveMode = notes.length === 0;
+    const windowSec = isAdaptiveMode ? 7.6 : this.windowSec;
+    const lyrics = isAdaptiveMode ? (song?.lyrics || []) : [];
+    const hasLyricTicker = lyrics.length > 0;
+    const footerH = hasLyricTicker ? 16 : 0;
+    const staffBottom = h - footerH;
+
     if (!lastRms || timeSec - lastRms.t >= 0.022) {
       this.rmsTrail.push({ t: timeSec, rms: Number.isFinite(micRms) ? micRms : 0 });
-      const cutoff = timeSec - this.windowSec - 0.6;
+      const cutoff = timeSec - windowSec - 0.6;
       while (this.rmsTrail.length > 0 && this.rmsTrail[0].t < cutoff) {
         this.rmsTrail.shift();
       }
-      if (this.rmsTrail.length > 420) {
-        this.rmsTrail.splice(0, this.rmsTrail.length - 420);
+      if (this.rmsTrail.length > 480) {
+        this.rmsTrail.splice(0, this.rmsTrail.length - 480);
       }
     }
 
-    const smoothFactor = 1 - Math.exp(-3.8 * dt);
-    const notes = engine?.notes?.length ? engine.notes : (song?.notes || []);
-    const isAdaptiveMode = notes.length === 0;
+    const smoothFactor = 1 - Math.exp(-2.0 * dt);
+    const deadZoneSemi = 4.5;
 
     if (!isAdaptiveMode) {
       const visible = notes.filter((n) => n.end >= timeSec - 1 && n.start <= timeSec + 4.5);
       if (visible.length > 0) {
         const sorted = visible.map((n) => n.midi + keyShift).sort((a, b) => a - b);
         const targetCenter = sorted[Math.floor(sorted.length / 2)];
-        this.centerMidi += (targetCenter - this.centerMidi) * smoothFactor;
+        const diff = targetCenter - this.centerMidi;
+        if (Math.abs(diff) > 3.0) {
+          this.centerMidi += (targetCenter - Math.sign(diff) * 3.0 - this.centerMidi) * smoothFactor;
+        }
       } else if (frameResult?.isVoiced && frameResult.sungMidi != null) {
-        this.centerMidi += (frameResult.sungMidi - this.centerMidi) * smoothFactor;
+        const diff = frameResult.sungMidi - this.centerMidi;
+        if (Math.abs(diff) > deadZoneSemi) {
+          this.centerMidi += (frameResult.sungMidi - Math.sign(diff) * deadZoneSemi - this.centerMidi) * smoothFactor;
+        }
       }
     } else if (frameResult?.isVoiced && frameResult.sungMidi != null) {
-      this.centerMidi += (frameResult.sungMidi - this.centerMidi) * smoothFactor;
+      // Lock initial anchor on the singer's first note, then hold the grid steady inside ±4.5 semitones
+      // so singing higher/lower visibly jumps the pitch bars UP and DOWN across the staff!
+      if (!this.hasLockedInitialMidi) {
+        this.centerMidi = Math.round(frameResult.sungMidi);
+        this.hasLockedInitialMidi = true;
+      } else {
+        const diff = frameResult.sungMidi - this.centerMidi;
+        if (Math.abs(diff) > deadZoneSemi) {
+          const target = frameResult.sungMidi - Math.sign(diff) * deadZoneSemi;
+          this.centerMidi += (target - this.centerMidi) * smoothFactor;
+        }
+      }
     }
 
     const semitoneSpan = 16;
     const minMidi = this.centerMidi - semitoneSpan / 2;
-    const padY = 12;
-    const usableH = h - padY * 2;
-    const midiToY = (m) => padY + usableH * (1 - (m - minMidi) / semitoneSpan);
+    const padTop = 10;
+    const padBottom = 8;
+    const usableH = Math.max(40, staffBottom - padTop - padBottom);
+    const midiToY = (m) => padTop + usableH * (1 - (m - minMidi) / semitoneSpan);
 
     const rulerW = 30;
     const staffW = Math.max(80, w - rulerW);
-    // In live YouTube mode (no pre-mapped future bars), place playhead at 72% so 4.5s of wide glowing JOYSOUND bars fill the screen!
+    // In live YouTube mode (no pre-mapped future bars), place playhead at 72% so ~5.5s of wide glowing JOYSOUND bars fill the screen!
     const playheadRatio = isAdaptiveMode ? 0.72 : 0.28;
     const playheadX = rulerW + staffW * playheadRatio;
-    const pxPerSec = staffW / this.windowSec;
+    const pxPerSec = staffW / windowSec;
     const timeToX = (t) => playheadX + (t - timeSec) * pxPerSec;
 
     const activePcs = new Set(engine?.getActiveScalePitchClasses?.() || [0, 2, 4, 5, 7, 9, 11]);
-    const barH = Math.max(10, Math.min(14, (usableH / semitoneSpan) * 0.88));
+    const barH = Math.max(8.5, Math.min(13, (usableH / semitoneSpan) * 0.9));
 
     // 1. Horizontal semitone grid lines + Adaptive Scale Lanes + Left Pitch Ruler
     const firstSemi = Math.floor(minMidi);
@@ -216,7 +244,7 @@ export class PitchStageRenderer {
 
     for (let m = firstSemi; m <= lastSemi; m++) {
       const y = midiToY(m);
-      if (y < 4 || y > h - 4) continue;
+      if (y < 4 || y > staffBottom - 3) continue;
       const pc = ((m % 12) + 12) % 12;
       const isOctaveC = pc === 0;
       const inScale = activePcs.has(pc);
@@ -232,15 +260,10 @@ export class PitchStageRenderer {
       ctx.strokeStyle = isOctaveC ? 'rgba(0, 212, 255, 0.28)' : 'rgba(255, 255, 255, 0.09)';
       ctx.lineWidth = isOctaveC ? 1.2 : 1;
       ctx.stroke();
-
-      if (pc === 0 || pc === 4 || pc === 7 || pc === 9) {
-        ctx.fillStyle = isOctaveC ? '#00D4FF' : 'rgba(203, 213, 225, 0.65)';
-        ctx.fillText(shortNoteLabel(m), rulerW - 4, y);
-      }
     }
 
     // Left ruler divider
-    ctx.fillStyle = 'rgba(7, 11, 18, 0.72)';
+    ctx.fillStyle = 'rgba(7, 11, 18, 0.78)';
     ctx.fillRect(0, 0, rulerW - 1, h);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
     ctx.beginPath();
@@ -249,7 +272,7 @@ export class PitchStageRenderer {
     ctx.stroke();
     for (let m = firstSemi; m <= lastSemi; m++) {
       const y = midiToY(m);
-      if (y < 7 || y > h - 7) continue;
+      if (y < 7 || y > staffBottom - 6) continue;
       const pc = ((m % 12) + 12) % 12;
       if (pc === 0 || pc === 4 || pc === 7 || pc === 9) {
         ctx.fillStyle = pc === 0 ? '#00D4FF' : 'rgba(203, 213, 225, 0.78)';
@@ -261,8 +284,8 @@ export class PitchStageRenderer {
     const measureSec = song?.measureSec || 2.0;
     const beatSec = measureSec / 4;
     const countIn = song?.countInSec || 0;
-    const startT = timeSec - this.windowSec * playheadRatio;
-    const endT = timeSec + this.windowSec * (1 - playheadRatio);
+    const startT = timeSec - windowSec * playheadRatio;
+    const endT = timeSec + windowSec * (1 - playheadRatio);
     const firstBeat = Math.floor(Math.max(0, startT - countIn) / beatSec);
     const lastBeat = Math.ceil((endT - countIn) / beatSec);
     ctx.save();
@@ -275,8 +298,8 @@ export class PitchStageRenderer {
       if (x <= rulerW + 1 || x > w) continue;
       const isMeasure = b % 4 === 0;
       ctx.beginPath();
-      ctx.moveTo(x, isMeasure ? 2 : h - 10);
-      ctx.lineTo(x, h - 2);
+      ctx.moveTo(x, isMeasure ? 2 : staffBottom - 8);
+      ctx.lineTo(x, staffBottom - 1);
       ctx.strokeStyle = isMeasure ? 'rgba(148, 163, 184, 0.28)' : 'rgba(148, 163, 184, 0.13)';
       ctx.lineWidth = isMeasure ? 1.1 : 1;
       ctx.stroke();
@@ -292,12 +315,12 @@ export class PitchStageRenderer {
       ctx.save();
       ctx.beginPath();
       let started = false;
-      const baseY = h - 2;
+      const baseY = staffBottom - 1;
       for (let i = 0; i < this.rmsTrail.length; i++) {
         const pt = this.rmsTrail[i];
         const x = timeToX(pt.t);
         if (x < rulerW || x > playheadX) continue;
-        const amp = Math.min(16, Math.sqrt(Math.max(0, pt.rms)) * 56);
+        const amp = Math.min(14, Math.sqrt(Math.max(0, pt.rms)) * 52);
         if (!started) {
           ctx.moveTo(x, baseY);
           started = true;
@@ -357,40 +380,10 @@ export class PitchStageRenderer {
         ctx.restore();
       }
     } else {
-      // 3B. Scrolling upcoming synced lyric phrase timing spans (when LRCLIB matched a YouTube song)
-      const lyrics = song?.lyrics || [];
-      if (lyrics.length > 0) {
-        const phraseY = midiToY(Math.round(this.centerMidi)) - barH / 2;
-        for (const line of lyrics) {
-          if (line.end < timeSec || line.start > endT + 0.3) continue;
-          const x1 = Math.max(playheadX + 2, timeToX(line.start));
-          const x2 = Math.min(w - 2, timeToX(line.end));
-          const spanW = x2 - x1;
-          if (spanW <= 4) continue;
-          ctx.save();
-          ctx.beginPath();
-          ctx.roundRect(x1, phraseY, spanW, barH, 3);
-          ctx.fillStyle = 'rgba(0, 212, 255, 0.18)';
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(0, 212, 255, 0.68)';
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-          if (spanW >= 24 && line.text) {
-            ctx.beginPath();
-            ctx.rect(x1 + 3, phraseY, spanW - 6, barH);
-            ctx.clip();
-            ctx.fillStyle = 'rgba(224, 242, 254, 0.88)';
-            ctx.font = '600 8.5px system-ui, sans-serif';
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(line.text, x1 + 4, phraseY + barH / 2 + 0.3);
-          }
-          ctx.restore();
-        }
-      }
-
-      // Vivid real-time JOYSOUND horizontal pitch bars filling the left 72% of the staff!
+      // 3B. Vivid real-time JOYSOUND horizontal pitch bars filling the left 72% of the staff!
       const adaptiveBars = engine?.adaptiveBars || [];
+      let prevBarEndX = null;
+      let prevBarCenterY = null;
       for (const bar of adaptiveBars) {
         if (bar.end < startT - 0.3 || bar.start > endT + 0.3) continue;
         const rawX1 = timeToX(bar.start);
@@ -399,8 +392,23 @@ export class PitchStageRenderer {
         const visX1 = Math.max(rulerW, rawX1);
         const bw = rawX1 < rulerW ? Math.max(1, rawX2 - rulerW) : Math.max(7, rawX2 - visX1);
         const x1 = rawX1 < rulerW ? rulerW : Math.max(rulerW, rawX2 - bw);
-        const y = midiToY(bar.midi) - barH / 2;
+        const cyBar = Math.max(padTop + barH / 2, Math.min(staffBottom - barH / 2, midiToY(bar.midi)));
+        const y = cyBar - barH / 2;
         const avgAcc = bar.count > 0 ? bar.accSum / bar.count : 0.75;
+
+        // Subtle vertical step connector between adjacent notes to emphasize up/down melody contour
+        if (prevBarEndX !== null && (x1 - prevBarEndX) <= 14 && Math.abs(cyBar - prevBarCenterY) >= 3) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(prevBarEndX, prevBarCenterY);
+          ctx.lineTo(x1, cyBar);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.restore();
+        }
+        prevBarEndX = x1 + bw;
+        prevBarCenterY = cyBar;
 
         ctx.save();
         ctx.beginPath();
@@ -420,30 +428,31 @@ export class PitchStageRenderer {
         ctx.stroke();
 
         // Crisp note label inside wide sustained bars
-        if (bw >= 30) {
+        if (bw >= 28) {
           ctx.fillStyle = '#070B12';
-          ctx.font = '800 8.5px ui-monospace, monospace';
+          ctx.font = '800 8px ui-monospace, monospace';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(shortNoteLabel(bar.midi), x1 + 4, y + barH / 2 + 0.3);
+          ctx.fillText(shortNoteLabel(bar.midi), x1 + 4, cyBar + 0.3);
         }
         ctx.restore();
       }
 
-      // Active live pitch bar extending across & ahead of playhead
+      // Active live pitch bar extending across & slightly ahead of playhead
       const curBar = engine?.currentAdaptiveBar;
       if (curBar && (timeSec - curBar.end) <= 0.38) {
         const x1 = Math.max(rulerW, timeToX(curBar.start));
-        const x2 = Math.min(w - 8, playheadX + pxPerSec * 1.15);
-        const y = midiToY(curBar.midi) - barH / 2;
+        const x2 = Math.min(w - 8, playheadX + pxPerSec * 0.9);
+        const cyCur = Math.max(padTop + barH / 2, Math.min(staffBottom - barH / 2, midiToY(curBar.midi)));
+        const y = cyCur - barH / 2;
 
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(playheadX, y, Math.max(16, x2 - playheadX), barH, 3.5);
+        ctx.roundRect(playheadX, y, Math.max(14, x2 - playheadX), barH, 3.5);
         ctx.fillStyle = 'rgba(245, 183, 0, 0.22)';
         ctx.fill();
         ctx.strokeStyle = '#F5B700';
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         ctx.stroke();
 
         const filledW = Math.max(8, playheadX - x1);
@@ -460,19 +469,58 @@ export class PitchStageRenderer {
         ctx.stroke();
         ctx.restore();
       } else if (adaptiveBars.length === 0 && !statusOverlay) {
-        // Subtle prompt text only (no frozen static bar on the right!)
-        const hintText = emptyHint || '♪ 歌うか音量を上げると音程バーが流れます';
+        const hintText = emptyHint || '♪ 歌うとあなたの声に合わせて音程バーが上下に動きます';
         ctx.save();
         ctx.fillStyle = 'rgba(203, 213, 225, 0.78)';
-        ctx.font = '600 11px system-ui, sans-serif';
+        ctx.font = '600 10.5px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
           hintText,
           rulerW + (playheadX - rulerW) * 0.5,
-          h * 0.5,
-          Math.max(80, playheadX - rulerW - 16),
+          staffBottom * 0.5,
+          Math.max(80, playheadX - rulerW - 14),
         );
+        ctx.restore();
+      }
+
+      // 3C. Dedicated slim bottom lyric-timing ticker (kept OUTSIDE MIDI pitch lanes so it never mimics a flat pitch bar!)
+      if (hasLyricTicker) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(7, 11, 18, 0.84)';
+        ctx.fillRect(rulerW, staffBottom, w - rulerW, footerH);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(rulerW, staffBottom + 0.5);
+        ctx.lineTo(w, staffBottom + 0.5);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
+        ctx.font = '700 8px system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('LRC', rulerW - 4, staffBottom + footerH * 0.5 + 0.5);
+
+        ctx.beginPath();
+        ctx.rect(rulerW + 1, staffBottom + 1, w - rulerW - 2, footerH - 2);
+        ctx.clip();
+        for (const line of lyrics) {
+          if (line.end < startT || line.start > endT + 0.2) continue;
+          const lx1 = timeToX(line.start);
+          const lx2 = timeToX(line.end);
+          if (lx2 <= rulerW || lx1 >= w) continue;
+          const isActive = timeSec >= line.start && timeSec <= line.end;
+          ctx.fillStyle = isActive ? 'rgba(0, 212, 255, 0.24)' : 'rgba(148, 163, 184, 0.14)';
+          ctx.fillRect(Math.max(rulerW + 1, lx1), staffBottom + 2, Math.max(2, lx2 - Math.max(rulerW + 1, lx1) - 2), footerH - 4);
+          if (line.text && lx2 - lx1 >= 22) {
+            ctx.fillStyle = isActive ? '#67E8F9' : 'rgba(203, 213, 225, 0.72)';
+            ctx.font = '600 8.5px system-ui, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(line.text, Math.max(rulerW + 4, lx1 + 3), staffBottom + footerH * 0.5 + 0.5, Math.max(12, lx2 - Math.max(rulerW + 4, lx1 + 3) - 4));
+          }
+        }
         ctx.restore();
       }
     }
@@ -483,7 +531,7 @@ export class PitchStageRenderer {
     beamGrad.addColorStop(0.75, 'rgba(0, 212, 255, 0.24)');
     beamGrad.addColorStop(1, 'rgba(255, 255, 255, 0.46)');
     ctx.fillStyle = beamGrad;
-    ctx.fillRect(Math.max(rulerW, playheadX - 38), 0, Math.min(44, playheadX - rulerW + 6), h);
+    ctx.fillRect(Math.max(rulerW, playheadX - 38), 0, Math.min(44, playheadX - rulerW + 6), staffBottom);
 
     ctx.beginPath();
     ctx.moveTo(playheadX, 0);
@@ -502,9 +550,9 @@ export class PitchStageRenderer {
         if (p1.t - p0.t > 0.28) continue;
 
         const x0 = timeToX(p0.t);
-        const y0 = midiToY(p0.midi);
+        const y0 = Math.max(padTop, Math.min(staffBottom - 2, midiToY(p0.midi)));
         const x1 = timeToX(p1.t);
-        const y1 = midiToY(p1.midi);
+        const y1 = Math.max(padTop, Math.min(staffBottom - 2, midiToY(p1.midi)));
         if (x1 < rulerW) continue;
 
         ctx.beginPath();
@@ -520,9 +568,9 @@ export class PitchStageRenderer {
       }
     }
 
-    // 6. Live Singing Cursor Orb + Sparkle Emission
+    // 6. Live Singing Cursor Orb + Floating Pitch Label + Sparkle Emission
     if (frameResult?.isVoiced && frameResult.sungMidi != null) {
-      const cy = midiToY(frameResult.sungMidi);
+      const cy = Math.max(padTop + 4, Math.min(staffBottom - 4, midiToY(frameResult.sungMidi)));
       const isHit = frameResult.quality === 'perfect' || frameResult.quality === 'good';
       const orbColor = frameResult.quality === 'perfect'
         ? '#00E599'
@@ -542,6 +590,22 @@ export class PitchStageRenderer {
       ctx.beginPath();
       ctx.arc(playheadX, cy, 16, 0, Math.PI * 2);
       ctx.fill();
+
+      // Live floating pitch note label right beside the cursor so vertical movement is unmistakable
+      const noteTxt = shortNoteLabel(Math.round(frameResult.sungMidi));
+      ctx.save();
+      ctx.font = '800 9px ui-monospace, monospace';
+      const lx = Math.min(w - 28, playheadX + 10);
+      const ly = Math.max(12, Math.min(staffBottom - 10, cy));
+      ctx.fillStyle = 'rgba(7, 11, 18, 0.85)';
+      ctx.beginPath();
+      ctx.roundRect(lx - 2, ly - 7, 25, 14, 4);
+      ctx.fill();
+      ctx.fillStyle = orbColor;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(noteTxt, lx + 1, ly + 0.5);
+      ctx.restore();
     }
 
     // 7. Sparkle Particles

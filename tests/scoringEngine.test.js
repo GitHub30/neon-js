@@ -357,4 +357,34 @@ test('Polyphonic FFT melody extractor tracks center-panned vocal over bass/wide 
   assert.ok(qRes.rms > 0.002, `Expected preserved non-zero rms for mic meter, got ${qRes.rms}`);
 });
 
+test('YouTube adaptive pitch bars move vertically on glissandos & alternating semitones while ignoring 1-frame spikes', () => {
+  const ytSong = { songId: 'yt:gliss001', source: 'youtube', title: 'Gliss Test', durationSec: 20, notes: [] };
+  const eng = new KaraokeScoringEngine(ytSong, { adaptiveScale: 'chromatic' });
+
+  // Hold MIDI 52 (E3) for 0.4s with a single 1-frame spike to 60 (must be absorbed -> stay on 52)
+  let t = 0;
+  for (let i = 0; i < 25; i++) {
+    const m = i === 12 ? 60 : 52;
+    eng.ingestFrame({ timeSec: t, pitchHz: midiToHz(m), confidence: 0.9, rms: 0.05, db: -26 });
+    t += 0.016;
+  }
+  assert.equal(eng.currentAdaptiveBar?.midi, 52, 'Isolated 1-frame spike must stay on MIDI 52');
+
+  // Now climb smoothly through alternating boundary notes 56, 57, 56, 57... (old pendingBarMidi stayed stuck on 52!)
+  for (let i = 0; i < 30; i++) {
+    const m = i % 2 === 0 ? 56 : 57;
+    eng.ingestFrame({ timeSec: t, pitchHz: midiToHz(m), confidence: 0.9, rms: 0.05, db: -26 });
+    t += 0.016;
+  }
+  assert.ok(
+    eng.currentAdaptiveBar && eng.currentAdaptiveBar.midi >= 56,
+    `Expected bar to move up to 56/57 on alternating boundary notes, got ${eng.currentAdaptiveBar?.midi}`,
+  );
+  assert.ok(
+    eng.adaptiveBars.some((b) => b.midi === 52),
+    'Original MIDI 52 bar should remain finalized in history',
+  );
+});
+
+
 
