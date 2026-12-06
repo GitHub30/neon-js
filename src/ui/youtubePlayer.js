@@ -1,7 +1,11 @@
 /**
- * Lazy-loaded YouTube IFrame Player wrapper.
- * Loads https://www.youtube.com/iframe_api ONLY when a user selects a YouTube video,
- * guaranteeing zero third-party script impact on initial Lighthouse scores.
+ * Lazy-loaded YouTube IFrame Player wrapper with true 60fps interpolated clock.
+ *
+ * CRITICAL FIX:
+ * YouTube's official IFrame API updates player.getCurrentTime() in coarse ~250ms steps
+ * over postMessage. Returning raw stepped values causes 60fps pitch bars to jump +0.25s,
+ * breaking continuous bar segmentation and vocal pitch ribbon trails.
+ * This class interpolates smoothly between YouTube clock ticks using performance.now().
  */
 
 const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
@@ -65,6 +69,20 @@ export class YouTubeStagePlayer {
     this.onError = onError;
     this.player = null;
     this.ready = false;
+
+    // 60fps smooth clock interpolation state
+    this.isPlaying = false;
+    this.lastRawYtTime = 0;
+    this.anchorYtTime = 0;
+    this.anchorPerfMs = 0;
+    this.lastSmoothTime = 0;
+  }
+
+  resetClock(timeSec = 0) {
+    this.lastRawYtTime = timeSec;
+    this.anchorYtTime = timeSec;
+    this.anchorPerfMs = performance.now();
+    this.lastSmoothTime = timeSec;
   }
 
   async load(videoId) {
@@ -76,6 +94,7 @@ export class YouTubeStagePlayer {
     container.innerHTML = '<div id="yt-player-inner"></div>';
 
     return new Promise((resolve, reject) => {
+      let settled = false;
       this.player = new YT.Player('yt-player-inner', {
         videoId,
         width: '100%',
@@ -91,15 +110,25 @@ export class YouTubeStagePlayer {
         events: {
           onReady: () => {
             this.ready = true;
-            resolve();
+            this.resetClock(0);
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
           },
           onStateChange: (ev) => {
-            // 1 = PLAYING, 2 = PAUSED, 0 = ENDED
+            const raw = Number(this.player?.getCurrentTime?.()) || 0;
+            this.isPlaying = ev.data === 1;
+            this.resetClock(raw);
             if (this.onStateChange) this.onStateChange(ev.data);
           },
           onError: (ev) => {
+            this.isPlaying = false;
             if (this.onError) this.onError(ev.data);
-            reject(new Error(`YouTube player error ${ev.data}`));
+            if (!settled) {
+              settled = true;
+              reject(new Error(`YouTube player error ${ev.data}`));
+            }
           },
         },
       });
@@ -111,22 +140,54 @@ export class YouTubeStagePlayer {
   }
 
   pause() {
+    this.isPlaying = false;
     if (this.ready && this.player?.pauseVideo) this.player.pauseVideo();
   }
 
   stop() {
+    this.isPlaying = false;
+    this.resetClock(0);
     if (this.ready && this.player?.stopVideo) this.player.stopVideo();
   }
 
   seekTo(sec) {
+    this.resetClock(sec);
     if (this.ready && this.player?.seekTo) this.player.seekTo(sec, true);
   }
 
+  /**
+   * Returns a smooth, true-60fps interpolated playback position in seconds.
+   */
   getCurrentTime() {
-    if (this.ready && this.player?.getCurrentTime) {
-      return Number(this.player.getCurrentTime()) || 0;
+    if (!this.ready || !this.player?.getCurrentTime) return 0;
+    const raw = Number(this.player.getCurrentTime()) || 0;
+    const now = performance.now();
+
+    if (!this.isPlaying) {
+      this.resetClock(raw);
+      return raw;
     }
-    return 0;
+
+    // Detect YouTube coarse clock tick (~250ms) or user manual seek
+    if (Math.abs(raw - this.lastRawYtTime) > 0.001) {
+      const jump = raw - this.lastSmoothTime;
+      this.lastRawYtTime = raw;
+      if (jump < -0.35 || jump > 0.75) {
+        // Explicit user seek backward or forward
+        this.anchorYtTime = raw;
+        this.anchorPerfMs = now;
+        this.lastSmoothTime = raw;
+        return raw;
+      }
+      // Smoothly re-anchor forward without backward jitter
+      this.anchorYtTime = Math.max(raw, this.lastSmoothTime - 0.01);
+      this.anchorPerfMs = now;
+    }
+
+    const elapsed = Math.min(0.45, Math.max(0, (now - this.anchorPerfMs) / 1000));
+    const smooth = this.anchorYtTime + elapsed;
+    this.lastSmoothTime = Math.max(this.lastSmoothTime, smooth);
+    return this.lastSmoothTime;
   }
 
   getDuration() {
@@ -138,6 +199,8 @@ export class YouTubeStagePlayer {
 
   destroy() {
     this.ready = false;
+    this.isPlaying = false;
+    this.resetClock(0);
     if (this.player?.destroy) {
       try {
         this.player.destroy();

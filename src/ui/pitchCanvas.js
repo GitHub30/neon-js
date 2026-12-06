@@ -86,6 +86,7 @@ export class PitchStageRenderer {
     trainingMissedSet = null,
     micRms = 0,
     showAmbientBg = true,
+    emptyHint = '',
   }) {
     const nowMs = performance.now();
     const dt = this.lastRenderMs === null ? 0.016 : Math.max(0.004, Math.min(0.05, (nowMs - this.lastRenderMs) / 1000));
@@ -95,7 +96,7 @@ export class PitchStageRenderer {
       this.renderAmbientBg(timeSec, micRms, frameResult);
     }
     if (this.staffCanvas && this.staffCtx) {
-      this.renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet);
+      this.renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, emptyHint);
     }
     if (this.sparkCanvas && this.sparkCtx) {
       this.renderSparkline(engine);
@@ -141,7 +142,7 @@ export class PitchStageRenderer {
     ctx.restore();
   }
 
-  renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet) {
+  renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, emptyHint = '') {
     const { w, h } = this.syncCanvasSize(this.staffCanvas);
     if (!w || !h) return;
     const ctx = this.staffCtx;
@@ -175,12 +176,14 @@ export class PitchStageRenderer {
 
     const rulerW = 30;
     const staffW = Math.max(80, w - rulerW);
-    const playheadX = rulerW + staffW * this.playheadRatio;
+    // In live YouTube mode (no pre-mapped future bars), place playhead at 72% so 4.5s of wide glowing JOYSOUND bars fill the screen!
+    const playheadRatio = isAdaptiveMode ? 0.72 : 0.28;
+    const playheadX = rulerW + staffW * playheadRatio;
     const pxPerSec = staffW / this.windowSec;
     const timeToX = (t) => playheadX + (t - timeSec) * pxPerSec;
 
     const activePcs = new Set(engine?.getActiveScalePitchClasses?.() || [0, 2, 4, 5, 7, 9, 11]);
-    const barH = Math.max(8, Math.min(13, (usableH / semitoneSpan) * 0.78));
+    const barH = Math.max(10, Math.min(14, (usableH / semitoneSpan) * 0.88));
 
     // 1. Horizontal semitone grid lines + Adaptive Scale Lanes + Left Pitch Ruler
     const firstSemi = Math.floor(minMidi);
@@ -196,9 +199,8 @@ export class PitchStageRenderer {
       const isOctaveC = pc === 0;
       const inScale = activePcs.has(pc);
 
-      // In YouTube live adaptive mode, highlight active scale lanes subtly ahead of playhead
       if (isAdaptiveMode && inScale) {
-        ctx.fillStyle = isOctaveC ? 'rgba(0, 212, 255, 0.08)' : 'rgba(245, 183, 0, 0.035)';
+        ctx.fillStyle = isOctaveC ? 'rgba(0, 212, 255, 0.09)' : 'rgba(245, 183, 0, 0.04)';
         ctx.fillRect(rulerW, y - barH / 2, w - rulerW, barH);
       }
 
@@ -209,7 +211,6 @@ export class PitchStageRenderer {
       ctx.lineWidth = isOctaveC ? 1.2 : 1;
       ctx.stroke();
 
-      // Left pitch ruler labels on C, E, G, A (clean, non-cluttered)
       if (pc === 0 || pc === 4 || pc === 7 || pc === 9) {
         ctx.fillStyle = isOctaveC ? '#00D4FF' : 'rgba(203, 213, 225, 0.65)';
         ctx.fillText(shortNoteLabel(m), rulerW - 4, y);
@@ -217,28 +218,27 @@ export class PitchStageRenderer {
     }
 
     // Left ruler divider
-    ctx.fillStyle = 'rgba(7, 11, 18, 0.65)';
+    ctx.fillStyle = 'rgba(7, 11, 18, 0.72)';
     ctx.fillRect(0, 0, rulerW - 1, h);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
     ctx.beginPath();
     ctx.moveTo(rulerW, 0);
     ctx.lineTo(rulerW, h);
     ctx.stroke();
-    // Re-draw ruler text cleanly over its backdrop
     for (let m = firstSemi; m <= lastSemi; m++) {
       const y = midiToY(m);
       if (y < 7 || y > h - 7) continue;
       const pc = ((m % 12) + 12) % 12;
       if (pc === 0 || pc === 4 || pc === 7 || pc === 9) {
-        ctx.fillStyle = pc === 0 ? '#00D4FF' : 'rgba(203, 213, 225, 0.72)';
+        ctx.fillStyle = pc === 0 ? '#00D4FF' : 'rgba(203, 213, 225, 0.78)';
         ctx.fillText(shortNoteLabel(m), rulerW - 4, y);
       }
     }
 
     // 2. Vertical measure lines
     const measureSec = song?.measureSec || 2.4;
-    const startT = timeSec - this.windowSec * this.playheadRatio;
-    const endT = timeSec + this.windowSec * (1 - this.playheadRatio);
+    const startT = timeSec - this.windowSec * playheadRatio;
+    const endT = timeSec + this.windowSec * (1 - playheadRatio);
     const firstMeasure = Math.floor(Math.max(0, startT) / measureSec);
     const lastMeasure = Math.ceil(endT / measureSec);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
@@ -296,77 +296,122 @@ export class PitchStageRenderer {
         ctx.restore();
       }
     } else {
-      // 3B. YouTube Live Adaptive Pitch Bars — renders crisp JOYSOUND horizontal bars in real time!
+      // 3B. Upcoming synced lyric phrase timing spans (when LRCLIB matched a YouTube song)
+      const lyrics = song?.lyrics || [];
+      if (lyrics.length > 0) {
+        const phraseY = midiToY(Math.round(this.centerMidi)) - barH / 2;
+        for (const line of lyrics) {
+          if (line.end < timeSec || line.start > endT + 0.3) continue;
+          const x1 = Math.max(playheadX + 2, timeToX(line.start));
+          const x2 = Math.min(w - 4, timeToX(line.end));
+          if (x2 <= x1 + 4) continue;
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(x1, phraseY, x2 - x1, barH, 3);
+          ctx.fillStyle = 'rgba(0, 212, 255, 0.14)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(0, 212, 255, 0.52)';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Vivid real-time JOYSOUND horizontal pitch bars filling the left 72% of the staff!
       const adaptiveBars = engine?.adaptiveBars || [];
       for (const bar of adaptiveBars) {
         if (bar.end < startT - 0.3 || bar.start > endT + 0.3) continue;
-        const x1 = Math.max(rulerW, timeToX(bar.start));
-        const x2 = timeToX(bar.end);
-        if (x2 <= rulerW) continue;
-        const bw = Math.max(5, x2 - x1);
+        const rawX1 = timeToX(bar.start);
+        const rawX2 = Math.min(playheadX, timeToX(bar.end));
+        if (rawX2 <= rulerW) continue;
+        const visX1 = Math.max(rulerW, rawX1);
+        const bw = rawX1 < rulerW ? Math.max(1, rawX2 - rulerW) : Math.max(7, rawX2 - visX1);
+        const x1 = rawX1 < rulerW ? rulerW : Math.max(rulerW, rawX2 - bw);
         const y = midiToY(bar.midi) - barH / 2;
-        const avgAcc = bar.count > 0 ? bar.accSum / bar.count : 0.7;
+        const avgAcc = bar.count > 0 ? bar.accSum / bar.count : 0.75;
 
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(x1, y, bw, barH, 3);
-        if (avgAcc >= 0.8) {
-          ctx.fillStyle = 'rgba(245, 183, 0, 0.90)';
-          ctx.strokeStyle = 'rgba(255, 245, 180, 0.85)';
-        } else if (avgAcc >= 0.5) {
-          ctx.fillStyle = 'rgba(0, 212, 255, 0.78)';
-          ctx.strokeStyle = 'rgba(186, 230, 253, 0.8)';
+        ctx.roundRect(x1, y, bw, barH, 3.5);
+        if (avgAcc >= 0.78) {
+          ctx.fillStyle = 'rgba(245, 183, 0, 0.94)';
+          ctx.strokeStyle = '#FFF7C2';
+        } else if (avgAcc >= 0.48) {
+          ctx.fillStyle = 'rgba(0, 212, 255, 0.88)';
+          ctx.strokeStyle = '#CFFAFE';
         } else {
-          ctx.fillStyle = 'rgba(255, 71, 105, 0.76)';
-          ctx.strokeStyle = 'rgba(255, 180, 195, 0.8)';
+          ctx.fillStyle = 'rgba(255, 71, 105, 0.85)';
+          ctx.strokeStyle = '#FFE4E6';
         }
         ctx.fill();
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1.1;
         ctx.stroke();
+
+        // Crisp note label inside wide sustained bars
+        if (bw >= 30) {
+          ctx.fillStyle = '#070B12';
+          ctx.font = '800 8.5px ui-monospace, monospace';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(shortNoteLabel(bar.midi), x1 + 4, y + barH / 2 + 0.3);
+        }
         ctx.restore();
       }
 
-      // Active live pitch bar extending across & slightly ahead of the playhead so singer sees target note bar!
+      // Active live pitch bar extending across & ahead of playhead
       const curBar = engine?.currentAdaptiveBar;
-      if (curBar && (timeSec - curBar.end) <= 0.25) {
+      if (curBar && (timeSec - curBar.end) <= 0.38) {
         const x1 = Math.max(rulerW, timeToX(curBar.start));
-        const x2 = Math.min(w - 8, playheadX + pxPerSec * 0.9);
+        const x2 = Math.min(w - 8, playheadX + pxPerSec * 1.15);
         const y = midiToY(curBar.midi) - barH / 2;
 
-        // Upcoming target guide frame ahead of playhead
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(playheadX, y, Math.max(12, x2 - playheadX), barH, 3);
-        ctx.fillStyle = 'rgba(245, 183, 0, 0.16)';
+        ctx.roundRect(playheadX, y, Math.max(16, x2 - playheadX), barH, 3.5);
+        ctx.fillStyle = 'rgba(245, 183, 0, 0.22)';
         ctx.fill();
-        ctx.strokeStyle = 'rgba(245, 183, 0, 0.82)';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#F5B700';
+        ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        // Filled bar up to playhead
-        const filledW = Math.max(5, playheadX - x1);
+        const filledW = Math.max(8, playheadX - x1);
         ctx.beginPath();
-        ctx.roundRect(x1, y, filledW, barH, 3);
+        ctx.roundRect(x1, y, filledW, barH, 3.5);
         ctx.fillStyle = frameResult?.quality === 'perfect'
-          ? 'rgba(0, 229, 153, 0.92)'
+          ? 'rgba(0, 229, 153, 0.96)'
           : frameResult?.quality === 'good'
-            ? 'rgba(245, 183, 0, 0.92)'
-            : 'rgba(255, 71, 105, 0.85)';
+            ? 'rgba(245, 183, 0, 0.96)'
+            : 'rgba(255, 71, 105, 0.90)';
         ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
         ctx.restore();
-      } else {
-        // Idle target guide hint bar right on center scale tone so staff visibly displays pitch guide immediately at 00:00
+      } else if (adaptiveBars.length === 0) {
+        // Onboarding visual cue when no microphone signal has crossed threshold yet
         const hintMidi = Math.round(this.centerMidi);
         const y = midiToY(hintMidi) - barH / 2;
+        const hintText = emptyHint || '♪ 歌う / 「高感度」ON で音程バー表示';
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(playheadX + 6, y, Math.min(w - playheadX - 18, pxPerSec * 1.4), barH, 3);
-        ctx.fillStyle = 'rgba(0, 212, 255, 0.12)';
+        ctx.roundRect(playheadX + 6, y, Math.max(24, w - playheadX - 16), barH, 3.5);
+        ctx.fillStyle = 'rgba(0, 212, 255, 0.14)';
         ctx.fill();
         ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = 'rgba(0, 212, 255, 0.55)';
+        ctx.strokeStyle = 'rgba(0, 212, 255, 0.65)';
         ctx.lineWidth = 1.2;
         ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.82)';
+        ctx.font = '600 11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          hintText,
+          rulerW + (playheadX - rulerW) * 0.5,
+          h * 0.5,
+          Math.max(80, playheadX - rulerW - 16),
+        );
         ctx.restore();
       }
     }
@@ -375,7 +420,7 @@ export class PitchStageRenderer {
     const beamGrad = ctx.createLinearGradient(playheadX - 38, 0, playheadX + 6, 0);
     beamGrad.addColorStop(0, 'rgba(0, 212, 255, 0)');
     beamGrad.addColorStop(0.75, 'rgba(0, 212, 255, 0.24)');
-    beamGrad.addColorStop(1, 'rgba(255, 255, 255, 0.44)');
+    beamGrad.addColorStop(1, 'rgba(255, 255, 255, 0.46)');
     ctx.fillStyle = beamGrad;
     ctx.fillRect(Math.max(rulerW, playheadX - 38), 0, Math.min(44, playheadX - rulerW + 6), h);
 
@@ -386,14 +431,14 @@ export class PitchStageRenderer {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // 5. Real-time Sung Vocal Pitch Ribbon
+    // 5. Real-time Sung Vocal Pitch Ribbon (0.28s continuity survives minor frame/breath dips)
     const trail = engine?.trail || [];
     if (trail.length > 1) {
       for (let i = 1; i < trail.length; i++) {
         const p0 = trail[i - 1];
         const p1 = trail[i];
         if (p1.t < startT - 0.1 || p0.t > timeSec + 0.05) continue;
-        if (p1.t - p0.t > 0.12) continue;
+        if (p1.t - p0.t > 0.28) continue;
 
         const x0 = timeToX(p0.t);
         const y0 = midiToY(p0.midi);
@@ -404,7 +449,7 @@ export class PitchStageRenderer {
         ctx.beginPath();
         ctx.moveTo(Math.max(rulerW, x0), y0);
         ctx.lineTo(x1, y1);
-        ctx.lineWidth = 4.8;
+        ctx.lineWidth = 4.2;
         ctx.lineCap = 'round';
         if (p1.quality === 'perfect') ctx.strokeStyle = '#00E599';
         else if (p1.quality === 'good') ctx.strokeStyle = '#F5B700';

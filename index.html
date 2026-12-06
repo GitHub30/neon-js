@@ -426,6 +426,7 @@
             <button type="button" class="btn btn-primary" id="btn-stage-play">再生 / 採点開始</button>
             <button type="button" class="btn btn-secondary" id="btn-stage-restart">最初から</button>
             <button type="button" class="btn btn-secondary" id="btn-mic-toggle">マイクON</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-tab-audio" hidden>タブ音声抽出</button>
             <label class="toggle-check demo-toggle">
               <input type="checkbox" id="chk-demo-singer">
               <span id="label-demo-singer">デモ歌声モード</span>
@@ -449,6 +450,11 @@
             <label class="toggle-check">
               <input type="checkbox" id="chk-echo">
               <span id="label-echo">エコー</span>
+            </label>
+
+            <label class="toggle-check">
+              <input type="checkbox" id="chk-mic-boost">
+              <span id="label-mic-boost">高感度・伴奏聴き取り</span>
             </label>
 
             <label class="toggle-check" id="guide-melody-wrap">

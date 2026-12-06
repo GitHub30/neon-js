@@ -31,6 +31,7 @@ import {
   fetchYouTubeVideo,
   fetchPitchMap,
   savePitchMap,
+  fetchSyncedLyrics,
 } from './api/client.js';
 
 const HISTORY_STORAGE_KEY = 'neon_score_local_history';
@@ -119,6 +120,8 @@ const state = {
   activeSong: null,
   keyShift: 0,
   echoEnabled: false,
+  highSensitivity: false,
+  suspendedNoticeActive: false,
   guideMelodyEnabled: true,
   demoSingerMode: false,
   usedDemoMode: false,
@@ -349,11 +352,13 @@ function applyTranslations(forceDomRefresh = false) {
   setText('btn-stage-back', `← ${t.stageBackSelect}`);
   setText('btn-stop-score', t.stageStopAndScore);
   setText('btn-stage-restart', t.stageRestart);
-  setText('btn-mic-toggle', state.mic?.active ? t.stageMicActive : t.stageMicEnable);
+  setText('btn-mic-toggle', state.mic?.active && state.mic?.mode === 'mic' ? t.stageMicActive : t.stageMicEnable);
+  setText('btn-tab-audio', state.mic?.active && state.mic?.mode === 'tab' ? t.stageTabAudioActive : t.stageTabAudio);
   setText('label-demo-singer', t.stageMicDemo);
   setText('label-mic-level', t.stageMicLevel);
   setText('label-key', t.stageKeyLabel);
   setText('label-echo', t.stageEchoLabel);
+  setText('label-mic-boost', t.stageMicBoost);
   setText('label-guide-melody', t.stageGuideLabel);
   setText('label-stage-vocal-cut', t.uploadVocalCut);
   setText('btn-toggle-bar-pos', t.stageBarPos);
@@ -864,7 +869,25 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
             trainingMissedSet: state.trainingMissedSet,
             micRms: 0,
             showAmbientBg: false,
+            emptyHint: getT().stageLiveHint,
           });
+        }
+      })
+      .catch(() => {});
+  }
+
+  // Auto-load synced LRC lyrics (via LRCLIB proxy) for YouTube tracks to show phrase spans & karaoke wipe
+  if (song.source === 'youtube' && (!song.lyrics || song.lyrics.length === 0) && song.title) {
+    const loadForSongId = song.songId;
+    fetchSyncedLyrics(song.title)
+      .then(async (res) => {
+        if (!res?.found || !res.syncedLyrics || state.activeSong?.songId !== loadForSongId) return;
+        const { parseLrc } = await loadUploadMod();
+        if (state.activeSong?.songId !== loadForSongId) return;
+        const parsed = parseLrc(res.syncedLyrics);
+        if (parsed.length > 0) {
+          song.lyrics = parsed;
+          updateLyricsOverlay(getStageTimeSec());
         }
       })
       .catch(() => {});
@@ -878,6 +901,7 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   setText('cnt-shakuri', '0');
   setText('cnt-vibrato', '0');
   setText('live-pitch-pct', '0%');
+  state.suspendedNoticeActive = false;
   document.getElementById('stage-mic-notice').hidden = true;
   document.getElementById('training-banner').hidden = !trainingMissedSet;
 
@@ -888,6 +912,8 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   const guideWrap = document.getElementById('guide-melody-wrap');
   const vocalCutWrap = document.getElementById('stage-vocal-cut-wrap');
   const vocalCutChk = document.getElementById('chk-stage-vocal-cut');
+  const tabAudioBtn = document.getElementById('btn-tab-audio');
+  const micBoostChk = document.getElementById('chk-mic-boost');
 
   ytWrap.hidden = true;
   videoEl.hidden = true;
@@ -895,6 +921,14 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   keyWrap.hidden = song.source !== 'preset';
   guideWrap.hidden = song.source !== 'preset';
   vocalCutWrap.hidden = song.source !== 'upload';
+  if (tabAudioBtn) {
+    const canCaptureTab = song.source === 'youtube' && Boolean(navigator.mediaDevices?.getDisplayMedia);
+    tabAudioBtn.hidden = !canCaptureTab;
+    tabAudioBtn.textContent = getT().stageTabAudio;
+  }
+  if (micBoostChk) {
+    micBoostChk.checked = state.highSensitivity;
+  }
 
   if (song.source === 'preset') {
     state.synthPlayer = new deps.SynthBackingPlayer(song);
@@ -929,6 +963,7 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
         }
       },
       onError: (code) => {
+        state.suspendedNoticeActive = false;
         showStageNotice(code === 101 || code === 150 ? getT().ytEmbedBlocked : `YouTube error (${code})`);
       },
     });
@@ -941,6 +976,7 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
         setText('stage-timer', `00:00 / ${formatTime(song.durationSec)}`);
       }
     } catch (err) {
+      state.suspendedNoticeActive = false;
       showStageNotice(err.message);
     }
   } else if (song.source === 'upload') {
@@ -973,6 +1009,7 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
     trainingMissedSet: state.trainingMissedSet,
     micRms: 0,
     showAmbientBg: !bgCanvas.hidden,
+    emptyHint: getT().stageLiveHint,
   });
   updateLyricsOverlay(0);
   updateStagePlayStatus();
@@ -995,15 +1032,24 @@ function updateStagePlayStatus() {
 }
 
 async function ensureMicReady() {
-  if (state.demoSingerMode || state.mic?.active) return true;
+  if (state.demoSingerMode) return true;
+  if (state.mic?.active && state.mic.mode === 'mic') {
+    if (state.mic.isSuspended()) {
+      state.mic.audioCtx?.resume?.().catch(() => {});
+    }
+    return true;
+  }
   const t = getT();
   try {
-    await state.mic.start();
+    await state.mic.start({ highSensitivity: state.highSensitivity });
     state.mic.setEcho(state.echoEnabled);
     setText('btn-mic-toggle', t.stageMicActive);
+    setText('btn-tab-audio', t.stageTabAudio);
+    state.suspendedNoticeActive = false;
     document.getElementById('stage-mic-notice').hidden = true;
     return true;
   } catch {
+    state.suspendedNoticeActive = false;
     showStageNotice(t.stageMicDenied);
     return false;
   }
@@ -1111,7 +1157,9 @@ function stopStagePlayback() {
   }
   state.vocalCutGraph?.suspend();
   state.mic?.stop();
+  state.suspendedNoticeActive = false;
   setText('btn-mic-toggle', getT().stageMicEnable);
+  setText('btn-tab-audio', getT().stageTabAudio);
 }
 
 function getStageTimeSec() {
@@ -1184,6 +1232,15 @@ function startStageLoop() {
     }
 
     if (state.demoSingerMode) state.usedDemoMode = true;
+    const isMicSuspended = !state.demoSingerMode && state.mic?.active && state.mic.isSuspended();
+    if (isMicSuspended && !state.suspendedNoticeActive) {
+      state.suspendedNoticeActive = true;
+      showStageNotice(getT().stageMicTapResume);
+    } else if (!isMicSuspended && state.suspendedNoticeActive) {
+      state.suspendedNoticeActive = false;
+      document.getElementById('stage-mic-notice').hidden = true;
+    }
+
     const micSample = state.demoSingerMode
       ? sampleDemoSinger(tSec)
       : state.mic.samplePitch();
@@ -1203,11 +1260,12 @@ function startStageLoop() {
       trainingMissedSet: state.trainingMissedSet,
       micRms: micSample.rms,
       showAmbientBg: !bgHidden,
+      emptyHint: getT().stageLiveHint,
     });
 
     setText('stage-timer', `${formatTime(tSec)} / ${formatTime(dur)}`);
     document.getElementById('stage-progress-fill').style.width = `${Math.min(100, (tSec / dur) * 100)}%`;
-    document.getElementById('mic-level-fill').style.width = `${Math.min(100, micSample.rms * 380)}%`;
+    document.getElementById('mic-level-fill').style.width = `${Math.min(100, micSample.rms * 650)}%`;
     setText('live-note-readout', frameResult.isVoiced ? state.stageDeps.midiToNoteName(frameResult.sungMidi) : '--');
     setText('cnt-kobushi', String(state.engine.kobushiCount));
     setText('cnt-shakuri', String(state.engine.shakuriCount));
@@ -1617,11 +1675,55 @@ function bindEvents() {
   document.getElementById('btn-stage-restart')?.addEventListener('click', restartStageSong);
   document.getElementById('btn-stop-score')?.addEventListener('click', finishAndShowResult);
   document.getElementById('btn-mic-toggle')?.addEventListener('click', async () => {
-    if (state.mic?.active) {
+    if (state.mic?.active && state.mic.mode === 'mic') {
+      if (state.mic.isSuspended()) {
+        await state.mic.audioCtx?.resume?.().catch(() => {});
+        if (!state.mic.isSuspended() && state.suspendedNoticeActive) {
+          state.suspendedNoticeActive = false;
+          document.getElementById('stage-mic-notice').hidden = true;
+        }
+        return;
+      }
       state.mic.stop();
+      state.suspendedNoticeActive = false;
       setText('btn-mic-toggle', getT().stageMicEnable);
     } else {
       await ensureMicReady();
+    }
+  });
+
+  document.getElementById('btn-tab-audio')?.addEventListener('click', async () => {
+    if (!state.mic) return;
+    const t = getT();
+    if (state.mic.active && state.mic.mode === 'tab') {
+      state.mic.stop();
+      setText('btn-tab-audio', t.stageTabAudio);
+      setText('btn-mic-toggle', t.stageMicEnable);
+      if (state.stagePlaying && !state.demoSingerMode) {
+        await ensureMicReady();
+      }
+      return;
+    }
+    try {
+      await state.mic.startTabAudio({
+        onEnded: () => {
+          setText('btn-tab-audio', getT().stageTabAudio);
+          setText('btn-mic-toggle', getT().stageMicEnable);
+        },
+      });
+      if (state.demoSingerMode) {
+        state.demoSingerMode = false;
+        const demoChk = document.getElementById('chk-demo-singer');
+        if (demoChk) demoChk.checked = false;
+      }
+      state.suspendedNoticeActive = false;
+      document.getElementById('stage-mic-notice').hidden = true;
+      setText('btn-tab-audio', t.stageTabAudioActive);
+      setText('btn-mic-toggle', t.stageMicEnable);
+    } catch (err) {
+      if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') return;
+      state.suspendedNoticeActive = false;
+      showStageNotice(err?.message || t.stageMicDenied);
     }
   });
 
@@ -1629,6 +1731,7 @@ function bindEvents() {
     state.demoSingerMode = e.target.checked;
     if (state.demoSingerMode) {
       if (state.stagePlaying) state.usedDemoMode = true;
+      state.suspendedNoticeActive = false;
       document.getElementById('stage-mic-notice').hidden = true;
     }
   });
@@ -1638,6 +1741,19 @@ function bindEvents() {
   document.getElementById('chk-echo')?.addEventListener('change', (e) => {
     state.echoEnabled = e.target.checked;
     state.mic?.setEcho(state.echoEnabled);
+  });
+  document.getElementById('chk-mic-boost')?.addEventListener('change', async (e) => {
+    const next = e.target.checked;
+    state.highSensitivity = next;
+    try {
+      await state.mic?.setHighSensitivity(next);
+    } catch {
+      state.highSensitivity = !next;
+      e.target.checked = !next;
+      setText('btn-mic-toggle', state.mic?.active && state.mic.mode === 'mic' ? getT().stageMicActive : getT().stageMicEnable);
+      state.suspendedNoticeActive = false;
+      showStageNotice(getT().stageMicDenied);
+    }
   });
   document.getElementById('chk-guide-melody')?.addEventListener('change', (e) => {
     state.guideMelodyEnabled = e.target.checked;

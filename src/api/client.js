@@ -83,3 +83,7 @@ export function savePitchMap({ songId, notes, detectedKey }) {
     body: JSON.stringify({ songId, notes, detectedKey }),
   });
 }
+
+export function fetchSyncedLyrics(q) {
+  return apiFetch(`/api/lyrics?q=${encodeURIComponent(q)}`, { method: 'GET' });
+}

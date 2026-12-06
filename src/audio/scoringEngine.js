@@ -137,6 +137,8 @@ export class KaraokeScoringEngine {
     // Real-time YouTube adaptive pitch bars & automatic 24-key detection
     this.adaptiveBars = [];
     this.currentAdaptiveBar = null;
+    this.pendingBarMidi = null;
+    this.pendingBarFrames = 0;
     this.pcHistogram = new Float32Array(12);
     this.pcTotalWeight = 0;
     this.detectedKeyPcs = null;
@@ -183,34 +185,95 @@ export class KaraokeScoringEngine {
   finalizeCurrentAdaptiveBar() {
     if (!this.currentAdaptiveBar) return;
     const bar = this.currentAdaptiveBar;
-    if (bar.end - bar.start >= 0.1) {
-      bar.duration = Number((bar.end - bar.start).toFixed(3));
-      this.adaptiveBars.push(bar);
-      if (this.adaptiveBars.length > 1200) {
-        this.adaptiveBars.splice(0, this.adaptiveBars.length - 1200);
+    const dur = bar.end - bar.start;
+    if (dur >= 0.045) {
+      const prev = this.adaptiveBars[this.adaptiveBars.length - 1];
+      // Seamlessly merge adjacent bars of the same MIDI separated by a brief breath/flicker (<= 0.22s)
+      if (prev && prev.midi === bar.midi && (bar.start - prev.end) <= 0.22) {
+        prev.end = Math.max(prev.end, bar.end);
+        prev.duration = Number((prev.end - prev.start).toFixed(3));
+        prev.accSum += bar.accSum;
+        prev.count += bar.count;
+      } else {
+        bar.duration = Number(dur.toFixed(3));
+        this.adaptiveBars.push(bar);
+        if (this.adaptiveBars.length > 1600) {
+          this.adaptiveBars.splice(0, this.adaptiveBars.length - 1600);
+        }
       }
     }
     this.currentAdaptiveBar = null;
+    this.pendingBarMidi = null;
+    this.pendingBarFrames = 0;
   }
 
   updateAdaptiveBar(timeSec, dt, targetMidi, frameAcc) {
     if (this.hasGuideNotes) return;
     const bar = this.currentAdaptiveBar;
-    if (bar && bar.midi === targetMidi && (timeSec - bar.end) <= 0.14) {
-      bar.end = timeSec + dt;
-      bar.duration = bar.end - bar.start;
-      bar.accSum += frameAcc;
-      bar.count += 1;
-    } else {
-      this.finalizeCurrentAdaptiveBar();
+    const endAt = Math.max(timeSec + dt, bar ? bar.end + dt * 0.5 : timeSec + 0.04);
+
+    if (!bar) {
       this.currentAdaptiveBar = {
         start: timeSec,
-        end: timeSec + dt,
-        duration: dt,
+        end: timeSec + Math.max(dt, 0.03),
+        duration: Math.max(dt, 0.03),
         midi: targetMidi,
         accSum: frameAcc,
         count: 1,
       };
+      this.pendingBarMidi = null;
+      this.pendingBarFrames = 0;
+      return;
+    }
+
+    // Large gap (> 0.35s) -> start fresh bar
+    if ((timeSec - bar.end) > 0.35) {
+      this.finalizeCurrentAdaptiveBar();
+      this.currentAdaptiveBar = {
+        start: timeSec,
+        end: timeSec + Math.max(dt, 0.03),
+        duration: Math.max(dt, 0.03),
+        midi: targetMidi,
+        accSum: frameAcc,
+        count: 1,
+      };
+      return;
+    }
+
+    if (bar.midi === targetMidi) {
+      bar.end = Math.max(bar.end, timeSec + dt);
+      bar.duration = bar.end - bar.start;
+      bar.accSum += frameAcc;
+      bar.count += 1;
+      this.pendingBarMidi = null;
+      this.pendingBarFrames = 0;
+      return;
+    }
+
+    // 2-frame hysteresis so single-frame vibrato/AEC flickers never shatter a held JOYSOUND pitch bar
+    if (this.pendingBarMidi === targetMidi) {
+      this.pendingBarFrames += 1;
+    } else {
+      this.pendingBarMidi = targetMidi;
+      this.pendingBarFrames = 1;
+    }
+
+    if (this.pendingBarFrames >= 2) {
+      this.finalizeCurrentAdaptiveBar();
+      this.currentAdaptiveBar = {
+        start: Math.max(0, timeSec - dt),
+        end: endAt,
+        duration: Math.max(dt, endAt - Math.max(0, timeSec - dt)),
+        midi: targetMidi,
+        accSum: frameAcc,
+        count: 1,
+      };
+    } else {
+      // Absorb single-frame glitch into current bar
+      bar.end = Math.max(bar.end, timeSec + dt);
+      bar.duration = bar.end - bar.start;
+      bar.accSum += frameAcc;
+      bar.count += 1;
     }
   }
 
@@ -281,8 +344,8 @@ export class KaraokeScoringEngine {
     }
     this.lastFrameTime = timeSec;
 
-    const rawMidi = pitchHz && confidence >= 0.45 ? hzToMidi(pitchHz) : null;
-    const isVoiced = rawMidi !== null && rms >= 0.012;
+    const rawMidi = pitchHz && confidence >= 0.36 ? hzToMidi(pitchHz) : null;
+    const isVoiced = rawMidi !== null && rms >= 0.0028;
 
     const noteIdx = this.findActiveNoteIndex(timeSec);
     const activeNote = noteIdx >= 0 ? this.notes[noteIdx] : null;
@@ -291,7 +354,7 @@ export class KaraokeScoringEngine {
       this.prevVoiced = false;
       this.inVibrato = false;
       this.activeNoteIdx = noteIdx;
-      if (this.currentAdaptiveBar && (timeSec - this.currentAdaptiveBar.end) > 0.14) {
+      if (this.currentAdaptiveBar && (timeSec - this.currentAdaptiveBar.end) > 0.32) {
         this.finalizeCurrentAdaptiveBar();
       }
       return {

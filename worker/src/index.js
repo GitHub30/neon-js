@@ -879,6 +879,61 @@ async function handlePostPitchMap(request, env) {
   return jsonResponse({ saved: true, songId, noteCount: cleanNotes.length, detectedKey }, 201, request, env);
 }
 
+async function handleGetLyrics(request, env, url) {
+  const rawQ = sanitizeText(url.searchParams.get('q') || '', 120);
+  if (!rawQ) return jsonResponse({ found: false, syncedLyrics: '' }, 200, request, env);
+
+  // Strip common YouTube boilerplate tags so LRCLIB matches the actual song title
+  const cleaned = rawQ
+    .replace(/[【\[（(][^】\]）)]*(?:カラオケ|karaoke|off\s*vocal|official|mv|music\s*video|lyric|歌詞|ガイド|歌っちゃ王|inst|ver\.?|cover|live|hd|4k)[^】\]）)]*[】\]）)]/gi, ' ')
+    .replace(/\b(?:official\s*(?:music\s*)?video|official\s*mv|official\s*audio|music\s*video|mv|karaoke|off\s*vocal|lyrics?)\b/gi, ' ')
+    .replace(/[|｜/／「」『』'"`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+
+  if (cleaned.length < 2) {
+    return jsonResponse({ found: false, syncedLyrics: '' }, 200, request, env);
+  }
+
+  const cache = caches.default;
+  const cacheKey = new Request(`https://cache.neon-js-api.internal/lyrics?q=${encodeURIComponent(cleaned.toLowerCase())}`, { method: 'GET' });
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    return jsonResponse(await cached.json(), 200, request, env, { 'Cache-Control': 'public, max-age=3600' });
+  }
+
+  const rl = await checkRateLimit(env, `lrc:${getClientIp(request)}`, 25, 600);
+  if (!rl.allowed) {
+    return jsonResponse({ found: false, syncedLyrics: '' }, 429, request, env);
+  }
+
+  const resp = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(cleaned)}`, {
+    headers: { 'User-Agent': 'NEON-SCORE/1.0 (https://github30.github.io/neon-js/)' },
+  });
+  if (!resp.ok) {
+    return jsonResponse({ found: false, syncedLyrics: '' }, 200, request, env);
+  }
+  const list = await resp.json();
+  const match = Array.isArray(list) ? list.find((item) => typeof item?.syncedLyrics === 'string' && item.syncedLyrics.includes('[')) : null;
+
+  const payload = match
+    ? {
+        found: true,
+        trackName: sanitizeText(match.trackName || '', 120),
+        artistName: sanitizeText(match.artistName || '', 100),
+        duration: Number(match.duration) || 0,
+        syncedLyrics: match.syncedLyrics.slice(0, 40000),
+      }
+    : { found: false, syncedLyrics: '' };
+
+  await cache.put(cacheKey, new Response(JSON.stringify(payload), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' },
+  }));
+
+  return jsonResponse(payload, 200, request, env, { 'Cache-Control': 'public, max-age=3600' });
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -909,6 +964,9 @@ export default {
       }
       if (request.method === 'POST' && path === '/api/pitch-map') {
         return await handlePostPitchMap(request, env);
+      }
+      if (request.method === 'GET' && path === '/api/lyrics') {
+        return await handleGetLyrics(request, env, url);
       }
       if (request.method === 'POST' && path === '/api/scores') {
         return await handlePostScore(request, env);

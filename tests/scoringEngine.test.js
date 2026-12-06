@@ -188,3 +188,87 @@ test('YouTube auto key detection scores non-C-major songs (E Major / C# Minor) a
   assert.ok(res.capturedNotes.length >= 10, `Expected >=10 captured YouTube pitch bars, got ${res.capturedNotes.length}`);
   assert.ok(res.totalScore >= 88, `Expected high score for accurate E Maj/C#m singing, got ${res.totalScore}`);
 });
+
+test('YouTube adaptive bars survive single-frame pitch flickers and coarse 250ms ticks without discarding history', () => {
+  const ytSong = { songId: 'yt:flicker001', source: 'youtube', title: 'Flicker Test', durationSec: 30, notes: [] };
+
+  // 1) Smooth 60fps with rapid single-frame pitch glitches (vibrato/AEC spikes)
+  const smoothEngine = new KaraokeScoringEngine(ytSong, { adaptiveScale: 'auto' });
+  const melody = [62, 65, 69, 67, 65, 62];
+  let frameIdx = 0;
+  for (let t = 0; t < 6.0; t += 0.016) {
+    const baseMidi = melody[Math.floor(t) % melody.length];
+    // Inject a 1-frame spike every 10 frames — 2-frame hysteresis must absorb it
+    const midi = (frameIdx % 10 === 5) ? baseMidi + 3 : baseMidi;
+    smoothEngine.ingestFrame({
+      timeSec: t,
+      pitchHz: midiToHz(midi),
+      confidence: 0.72,
+      rms: 0.008, // Quiet Bluetooth mic level
+      db: -42,
+    });
+    frameIdx += 1;
+  }
+  assert.ok(
+    smoothEngine.adaptiveBars.length >= 5,
+    `Expected >=5 preserved historical adaptive bars with flicker absorption, got ${smoothEngine.adaptiveBars.length}`,
+  );
+  assert.ok(
+    smoothEngine.adaptiveBars.length <= 12,
+    `Single-frame flickers should not shatter bars into fragments (got ${smoothEngine.adaptiveBars.length})`,
+  );
+
+  // 2) Worst-case coarse ~250ms stepped clock ticks (old code dropped 100% of bars!)
+  const coarseEngine = new KaraokeScoringEngine(ytSong, { adaptiveScale: 'c_major' });
+  const coarseNotes = [60, 64, 67, 72];
+  for (let step = 0; step < 16; step += 1) {
+    const t = step * 0.25;
+    const midi = coarseNotes[Math.floor(step / 4) % coarseNotes.length];
+    // Simulate two frames per coarse step
+    coarseEngine.ingestFrame({ timeSec: t, pitchHz: midiToHz(midi), confidence: 0.85, rms: 0.01, db: -40 });
+    coarseEngine.ingestFrame({ timeSec: t, pitchHz: midiToHz(midi), confidence: 0.85, rms: 0.01, db: -40 });
+  }
+  assert.ok(
+    coarseEngine.adaptiveBars.length >= 3,
+    `Coarse 250ms stepped YouTube clock must still retain historical pitch bars, got ${coarseEngine.adaptiveBars.length}`,
+  );
+});
+
+test('YouTubeStagePlayer interpolates smoothly between coarse 250ms ticks and honors seeks', async () => {
+  const { YouTubeStagePlayer } = await import('../src/ui/youtubePlayer.js');
+  const yt = new YouTubeStagePlayer('dummy');
+  let rawTime = 10.0;
+  yt.ready = true;
+  yt.isPlaying = true;
+  yt.player = { getCurrentTime: () => rawTime };
+  yt.resetClock(rawTime);
+
+  const origNow = performance.now;
+  let fakeNow = 1000;
+  performance.now = () => fakeNow;
+  try {
+    yt.resetClock(10.0);
+    const t0 = yt.getCurrentTime();
+    fakeNow = 1080; // 80ms later, raw YouTube time STILL stuck at 10.0
+    const t1 = yt.getCurrentTime();
+    fakeNow = 1160; // 160ms later, raw STILL 10.0
+    const t2 = yt.getCurrentTime();
+    assert.ok(t1 > t0 + 0.07 && t1 < t0 + 0.09, `Expected smooth +80ms interpolation, got ${t1 - t0}`);
+    assert.ok(t2 > t1 + 0.07 && t2 < t1 + 0.09, `Expected smooth +160ms interpolation, got ${t2 - t1}`);
+
+    // Coarse tick arrives at 250ms slightly lagging (10.24 vs interpolated 10.25) -> monotonic, no backward jump
+    fakeNow = 1250;
+    rawTime = 10.24;
+    const t3 = yt.getCurrentTime();
+    assert.ok(t3 >= t2, `Clock must stay monotonic across minor tick jitter (${t3} < ${t2})`);
+
+    // Explicit backward seek by user (-5s) snaps immediately
+    fakeNow = 1300;
+    rawTime = 5.0;
+    const tSeekBack = yt.getCurrentTime();
+    assert.equal(tSeekBack, 5.0, `Expected backward seek snap to 5.0, got ${tSeekBack}`);
+  } finally {
+    performance.now = origNow;
+  }
+});
+
