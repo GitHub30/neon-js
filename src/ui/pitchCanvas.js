@@ -26,6 +26,7 @@ export class PitchStageRenderer {
     this.bgCtx = bgCanvas?.getContext('2d') || null;
 
     this.particles = [];
+    this.rmsTrail = [];
     this.lastEventCount = 0;
     this.centerMidi = 65;
     this.windowSec = 6.2;
@@ -35,11 +36,12 @@ export class PitchStageRenderer {
 
   reset(song) {
     this.particles = [];
+    this.rmsTrail = [];
     this.lastEventCount = 0;
     this.lastRenderMs = null;
     if (song?.notes?.length) {
-      const sum = song.notes.reduce((a, n) => a + n.midi, 0);
-      this.centerMidi = sum / song.notes.length;
+      const sorted = song.notes.map((n) => n.midi).sort((a, b) => a - b);
+      this.centerMidi = sorted[Math.floor(sorted.length / 2)];
     } else {
       this.centerMidi = 64;
     }
@@ -87,6 +89,7 @@ export class PitchStageRenderer {
     micRms = 0,
     showAmbientBg = true,
     emptyHint = '',
+    statusOverlay = '',
   }) {
     const nowMs = performance.now();
     const dt = this.lastRenderMs === null ? 0.016 : Math.max(0.004, Math.min(0.05, (nowMs - this.lastRenderMs) / 1000));
@@ -96,7 +99,7 @@ export class PitchStageRenderer {
       this.renderAmbientBg(timeSec, micRms, frameResult);
     }
     if (this.staffCanvas && this.staffCtx) {
-      this.renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, emptyHint);
+      this.renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, micRms, emptyHint, statusOverlay);
     }
     if (this.sparkCanvas && this.sparkCtx) {
       this.renderSparkline(engine);
@@ -142,7 +145,7 @@ export class PitchStageRenderer {
     ctx.restore();
   }
 
-  renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, emptyHint = '') {
+  renderPitchStaff(timeSec, dt, song, engine, frameResult, keyShift, trainingMissedSet, micRms = 0, emptyHint = '', statusOverlay = '') {
     const { w, h } = this.syncCanvasSize(this.staffCanvas);
     if (!w || !h) return;
     const ctx = this.staffCtx;
@@ -154,15 +157,34 @@ export class PitchStageRenderer {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
+    // Record live RMS envelope history for the scrolling bottom activity ribbon
+    const lastRms = this.rmsTrail[this.rmsTrail.length - 1];
+    if (lastRms && timeSec < lastRms.t - 0.35) {
+      this.rmsTrail = [];
+    }
+    if (!lastRms || timeSec - lastRms.t >= 0.022) {
+      this.rmsTrail.push({ t: timeSec, rms: Number.isFinite(micRms) ? micRms : 0 });
+      const cutoff = timeSec - this.windowSec - 0.6;
+      while (this.rmsTrail.length > 0 && this.rmsTrail[0].t < cutoff) {
+        this.rmsTrail.shift();
+      }
+      if (this.rmsTrail.length > 420) {
+        this.rmsTrail.splice(0, this.rmsTrail.length - 420);
+      }
+    }
+
     const smoothFactor = 1 - Math.exp(-3.8 * dt);
     const notes = engine?.notes?.length ? engine.notes : (song?.notes || []);
     const isAdaptiveMode = notes.length === 0;
 
     if (!isAdaptiveMode) {
-      const visible = notes.filter((n) => n.end >= timeSec - 1 && n.start <= timeSec + 4);
+      const visible = notes.filter((n) => n.end >= timeSec - 1 && n.start <= timeSec + 4.5);
       if (visible.length > 0) {
-        const avg = visible.reduce((a, n) => a + n.midi + keyShift, 0) / visible.length;
-        this.centerMidi += (avg - this.centerMidi) * smoothFactor;
+        const sorted = visible.map((n) => n.midi + keyShift).sort((a, b) => a - b);
+        const targetCenter = sorted[Math.floor(sorted.length / 2)];
+        this.centerMidi += (targetCenter - this.centerMidi) * smoothFactor;
+      } else if (frameResult?.isVoiced && frameResult.sungMidi != null) {
+        this.centerMidi += (frameResult.sungMidi - this.centerMidi) * smoothFactor;
       }
     } else if (frameResult?.isVoiced && frameResult.sungMidi != null) {
       this.centerMidi += (frameResult.sungMidi - this.centerMidi) * smoothFactor;
@@ -235,21 +257,60 @@ export class PitchStageRenderer {
       }
     }
 
-    // 2. Vertical measure lines
-    const measureSec = song?.measureSec || 2.4;
+    // 2. Vertical scrolling measure lines, 4-beat sub-grid ticks & measure numbers
+    const measureSec = song?.measureSec || 2.0;
+    const beatSec = measureSec / 4;
+    const countIn = song?.countInSec || 0;
     const startT = timeSec - this.windowSec * playheadRatio;
     const endT = timeSec + this.windowSec * (1 - playheadRatio);
-    const firstMeasure = Math.floor(Math.max(0, startT) / measureSec);
-    const lastMeasure = Math.ceil(endT / measureSec);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = 1;
-    for (let m = firstMeasure; m <= lastMeasure; m++) {
-      const x = timeToX(m * measureSec + (song?.countInSec || 0));
-      if (x < rulerW || x > w) continue;
+    const firstBeat = Math.floor(Math.max(0, startT - countIn) / beatSec);
+    const lastBeat = Math.ceil((endT - countIn) / beatSec);
+    ctx.save();
+    ctx.font = '600 8px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    for (let b = firstBeat; b <= lastBeat; b++) {
+      if (b < 0) continue;
+      const x = timeToX(b * beatSec + countIn);
+      if (x <= rulerW + 1 || x > w) continue;
+      const isMeasure = b % 4 === 0;
       ctx.beginPath();
-      ctx.moveTo(x, 4);
-      ctx.lineTo(x, h - 4);
+      ctx.moveTo(x, isMeasure ? 2 : h - 10);
+      ctx.lineTo(x, h - 2);
+      ctx.strokeStyle = isMeasure ? 'rgba(148, 163, 184, 0.28)' : 'rgba(148, 163, 184, 0.13)';
+      ctx.lineWidth = isMeasure ? 1.1 : 1;
       ctx.stroke();
+      if (isMeasure && b > 0 && x < w - 64) {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+        ctx.fillText(String(Math.floor(b / 4) + 1), x + 3, 3);
+      }
+    }
+    ctx.restore();
+
+    // 2B. Live scrolling bottom RMS audio-activity ribbon (visual feedback of mic pickup & 60fps scroll)
+    if (this.rmsTrail.length > 1) {
+      ctx.save();
+      ctx.beginPath();
+      let started = false;
+      const baseY = h - 2;
+      for (let i = 0; i < this.rmsTrail.length; i++) {
+        const pt = this.rmsTrail[i];
+        const x = timeToX(pt.t);
+        if (x < rulerW || x > playheadX) continue;
+        const amp = Math.min(16, Math.sqrt(Math.max(0, pt.rms)) * 56);
+        if (!started) {
+          ctx.moveTo(x, baseY);
+          started = true;
+        }
+        ctx.lineTo(x, baseY - amp);
+      }
+      if (started) {
+        ctx.lineTo(playheadX, baseY);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(0, 212, 255, 0.22)';
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     // 3A. Preset / Uploaded / Shared Pitch-Map Guide Bars
@@ -296,23 +357,34 @@ export class PitchStageRenderer {
         ctx.restore();
       }
     } else {
-      // 3B. Upcoming synced lyric phrase timing spans (when LRCLIB matched a YouTube song)
+      // 3B. Scrolling upcoming synced lyric phrase timing spans (when LRCLIB matched a YouTube song)
       const lyrics = song?.lyrics || [];
       if (lyrics.length > 0) {
         const phraseY = midiToY(Math.round(this.centerMidi)) - barH / 2;
         for (const line of lyrics) {
           if (line.end < timeSec || line.start > endT + 0.3) continue;
           const x1 = Math.max(playheadX + 2, timeToX(line.start));
-          const x2 = Math.min(w - 4, timeToX(line.end));
-          if (x2 <= x1 + 4) continue;
+          const x2 = Math.min(w - 2, timeToX(line.end));
+          const spanW = x2 - x1;
+          if (spanW <= 4) continue;
           ctx.save();
           ctx.beginPath();
-          ctx.roundRect(x1, phraseY, x2 - x1, barH, 3);
-          ctx.fillStyle = 'rgba(0, 212, 255, 0.14)';
+          ctx.roundRect(x1, phraseY, spanW, barH, 3);
+          ctx.fillStyle = 'rgba(0, 212, 255, 0.18)';
           ctx.fill();
-          ctx.strokeStyle = 'rgba(0, 212, 255, 0.52)';
+          ctx.strokeStyle = 'rgba(0, 212, 255, 0.68)';
           ctx.lineWidth = 1.1;
           ctx.stroke();
+          if (spanW >= 24 && line.text) {
+            ctx.beginPath();
+            ctx.rect(x1 + 3, phraseY, spanW - 6, barH);
+            ctx.clip();
+            ctx.fillStyle = 'rgba(224, 242, 254, 0.88)';
+            ctx.font = '600 8.5px system-ui, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(line.text, x1 + 4, phraseY + barH / 2 + 0.3);
+          }
           ctx.restore();
         }
       }
@@ -387,22 +459,11 @@ export class PitchStageRenderer {
         ctx.lineWidth = 1.1;
         ctx.stroke();
         ctx.restore();
-      } else if (adaptiveBars.length === 0) {
-        // Onboarding visual cue when no microphone signal has crossed threshold yet
-        const hintMidi = Math.round(this.centerMidi);
-        const y = midiToY(hintMidi) - barH / 2;
-        const hintText = emptyHint || '♪ 歌う / 「高感度」ON で音程バー表示';
+      } else if (adaptiveBars.length === 0 && !statusOverlay) {
+        // Subtle prompt text only (no frozen static bar on the right!)
+        const hintText = emptyHint || '♪ 歌うか音量を上げると音程バーが流れます';
         ctx.save();
-        ctx.beginPath();
-        ctx.roundRect(playheadX + 6, y, Math.max(24, w - playheadX - 16), barH, 3.5);
-        ctx.fillStyle = 'rgba(0, 212, 255, 0.14)';
-        ctx.fill();
-        ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = 'rgba(0, 212, 255, 0.65)';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.82)';
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.78)';
         ctx.font = '600 11px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -533,7 +594,7 @@ export class PitchStageRenderer {
     }
 
     // 9. Top-Right Staff Mode Badge (AI Key Detection / Shared Pitch Map status)
-    if (song?.source === 'youtube') {
+    if (song?.source === 'youtube' || (song?.source === 'upload' && isAdaptiveMode)) {
       const badgeText = !isAdaptiveMode
         ? `MAP · ${notes.length}`
         : (engine?.detectedKeyName ? `AI KEY · ${engine.detectedKeyName}` : 'AI LIVE BAR');
@@ -553,6 +614,30 @@ export class PitchStageRenderer {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(badgeText, bx + 6, by + 9.5);
+      ctx.restore();
+    }
+
+    // 10. Prominent interactive canvas status pill when mic is suspended / disconnected
+    if (statusOverlay) {
+      ctx.save();
+      ctx.font = '700 11px system-ui, sans-serif';
+      const label = `🔇 ${statusOverlay}`;
+      const maxPillW = Math.max(120, w - rulerW - 20);
+      const pillW = Math.min(maxPillW, ctx.measureText(label).width + 22);
+      const pillH = 28;
+      const px = rulerW + (w - rulerW - pillW) * 0.5;
+      const py = (h - pillH) * 0.5;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(px, py, pillW, pillH, 999);
+      ctx.fill();
+      ctx.strokeStyle = '#F5B700';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#FFE46B';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, px + pillW * 0.5, py + pillH * 0.5 + 0.5, pillW - 16);
       ctx.restore();
     }
   }

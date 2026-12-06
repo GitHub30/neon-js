@@ -54,6 +54,7 @@ export function computeRms(buffer) {
 export function detectPitchYIN(buffer, sampleRate, opts = {}) {
   const rmsThreshold = opts.rmsThreshold ?? 0.012;
   const yinThreshold = opts.yinThreshold ?? 0.14;
+  const maxCmndf = opts.maxCmndf ?? 0.28;
   const minHz = opts.minHz ?? 80;
   const maxHz = opts.maxHz ?? 1100;
 
@@ -62,10 +63,11 @@ export function detectPitchYIN(buffer, sampleRate, opts = {}) {
   }
 
   const rms = computeRms(buffer);
-  const db = rms > 1e-6 ? 20 * Math.log10(rms) : -100;
+  const safeRms = Number.isFinite(rms) ? rms : 0;
+  const db = safeRms > 1e-6 ? 20 * Math.log10(safeRms) : -100;
 
-  if (!Number.isFinite(rms) || rms < rmsThreshold) {
-    return { pitchHz: null, confidence: 0, rms: 0, db: -100 };
+  if (safeRms < rmsThreshold) {
+    return { pitchHz: null, confidence: 0, rms: safeRms, db };
   }
 
   const halfLen = Math.floor(buffer.length / 2);
@@ -110,8 +112,8 @@ export function detectPitchYIN(buffer, sampleRate, opts = {}) {
         bestTau = tau;
       }
     }
-    if (minVal > 0.28 || bestTau === -1) {
-      return { pitchHz: null, confidence: Math.max(0, 1 - minVal), rms, db };
+    if (minVal > maxCmndf || bestTau === -1) {
+      return { pitchHz: null, confidence: Math.max(0, 1 - minVal), rms: safeRms, db };
     }
   }
 

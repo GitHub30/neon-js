@@ -5,6 +5,7 @@
  */
 
 import { detectPitchYIN } from './pitchDetector.js';
+import { detectPitchFromDbSpectrum } from './spectralPitch.js';
 
 export class MicController {
   constructor() {
@@ -14,8 +15,14 @@ export class MicController {
     this.preampGain = null;
     this.analyser = null;
     this.timeBuffer = null;
+    this.freqBuffer = null;
+    this.magBuffer = null;
+    this.prefixScratch = null;
+    this.excessScratch = null;
     this.echoEnabled = false;
-    this.highSensitivity = false;
+    // Default ON: disables Android VOICE_COMMUNICATION hardware AEC so phone speakers & quiet BT mics work immediately.
+    // Safe because speaker echo monitoring defaults to OFF (zero feedback loop).
+    this.highSensitivity = true;
     this.echoWetGain = null;
     this.monitorGain = null;
     this.active = false;
@@ -48,8 +55,14 @@ export class MicController {
     return Boolean(this.audioCtx && this.audioCtx.state === 'suspended');
   }
 
+  isTrackEnded() {
+    if (!this.active || !this.stream) return false;
+    const tracks = this.stream.getAudioTracks();
+    return tracks.length === 0 || tracks.every((t) => t.readyState === 'ended');
+  }
+
   async start({ highSensitivity = this.highSensitivity } = {}) {
-    if (this.active && this.mode === 'mic' && this.highSensitivity === Boolean(highSensitivity)) {
+    if (this.active && !this.isTrackEnded() && this.mode === 'mic' && this.highSensitivity === Boolean(highSensitivity)) {
       if (this.audioCtx?.state === 'suspended') {
         this.audioCtx.resume().catch(() => {});
       }
@@ -63,7 +76,7 @@ export class MicController {
 
     this.highSensitivity = Boolean(highSensitivity);
 
-    // High sensitivity disables hardware AEC so phone speaker backing / quiet Bluetooth mics come through clearly
+    // echoCancellation:false avoids Android VOICE_COMMUNICATION call-mode AEC that mutes speakers & clips BT at 8kHz
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: !this.highSensitivity,
@@ -127,9 +140,10 @@ export class MicController {
 
       const source = ctx.createMediaStreamSource(stream);
 
-      // Software analyser preamp (feeds ONLY the pitch detector, never speakers -> zero feedback risk)
+      // Software analyser preamp (feeds ONLY the pitch detector, NEVER speakers -> zero feedback risk).
+      // 5.5x (+14.8 dB) compensates for Android UNPROCESSED mic headroom so quiet singing & speaker audio register.
       const preampGain = ctx.createGain();
-      preampGain.gain.value = mode === 'tab' ? 1.5 : (this.highSensitivity ? 3.2 : 1.8);
+      preampGain.gain.value = mode === 'tab' ? 1.8 : (this.highSensitivity ? 5.5 : 2.2);
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 4096;
@@ -172,12 +186,17 @@ export class MicController {
         limiter.connect(ctx.destination);
       }
 
+      const binCount = analyser.frequencyBinCount;
       this.audioCtx = ctx;
       this.stream = stream;
       this.source = source;
       this.preampGain = preampGain;
       this.analyser = analyser;
       this.timeBuffer = new Float32Array(analyser.fftSize);
+      this.freqBuffer = new Float32Array(binCount);
+      this.magBuffer = new Float32Array(binCount);
+      this.prefixScratch = new Float32Array(binCount + 32);
+      this.excessScratch = new Float32Array(binCount + 1);
       this.echoWetGain = echoWetGain;
       this.monitorGain = monitorGain;
       this.mode = mode;
@@ -226,11 +245,51 @@ export class MicController {
       this.audioCtx.resume().catch(() => {});
       return { pitchHz: null, confidence: 0, rms: 0, db: -100 };
     }
+    if (this.isTrackEnded()) {
+      return { pitchHz: null, confidence: 0, rms: 0, db: -100 };
+    }
+
     this.analyser.getFloatTimeDomainData(this.timeBuffer);
-    return detectPitchYIN(this.timeBuffer, this.audioCtx.sampleRate, {
-      rmsThreshold: this.highSensitivity ? 0.0028 : 0.0045,
-      yinThreshold: this.highSensitivity ? 0.18 : 0.16,
+    const yin = detectPitchYIN(this.timeBuffer, this.audioCtx.sampleRate, {
+      rmsThreshold: this.highSensitivity ? 0.0022 : 0.004,
+      yinThreshold: this.highSensitivity ? 0.20 : 0.16,
+      maxCmndf: this.mode === 'tab' ? 0.45 : (this.highSensitivity ? 0.40 : 0.28),
     });
+
+    if (yin.pitchHz !== null) {
+      return yin;
+    }
+
+    // Native-FFT Harmonic Salience fallback for polyphonic speaker/tab audio where monophonic YIN returns null.
+    // Ambient broadband noise fails minPeakRatio and stays silent (zero fake bars).
+    if ((this.highSensitivity || this.mode === 'tab') && yin.rms >= 0.0045 && this.freqBuffer) {
+      this.analyser.getFloatFrequencyData(this.freqBuffer);
+      const spec = detectPitchFromDbSpectrum(
+        this.freqBuffer,
+        this.magBuffer,
+        this.audioCtx.sampleRate,
+        this.analyser.fftSize,
+        {
+          minMidi: 48,
+          maxMidi: 86,
+          stepMidi: 0.5,
+          minPeakRatio: 2.2,
+          minLocalSnr: this.mode === 'tab' ? 5.0 : 5.5,
+          _prefix: this.prefixScratch,
+          _excess: this.excessScratch,
+        },
+      );
+      if (spec) {
+        return {
+          pitchHz: spec.pitchHz,
+          confidence: spec.confidence,
+          rms: yin.rms,
+          db: yin.db,
+        };
+      }
+    }
+
+    return yin;
   }
 
   stop() {
@@ -249,6 +308,10 @@ export class MicController {
     this.source = null;
     this.preampGain = null;
     this.analyser = null;
+    this.freqBuffer = null;
+    this.magBuffer = null;
+    this.prefixScratch = null;
+    this.excessScratch = null;
     this.echoWetGain = null;
     this.monitorGain = null;
     this.mode = 'mic';

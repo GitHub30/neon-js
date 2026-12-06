@@ -272,3 +272,89 @@ test('YouTubeStagePlayer interpolates smoothly between coarse 250ms ticks and ho
   }
 });
 
+test('Polyphonic FFT melody extractor tracks center-panned vocal over bass/wide chords/drums and rejects pure noise', async () => {
+  const { extractPolyphonicMelodyNotes, fftRadix2, getHannWindow, detectPitchFromDbSpectrum } = await import('../src/audio/spectralPitch.js');
+  const sr = 48000;
+  const durSec = 4.0;
+  const total = sr * durSec;
+  const left = new Float32Array(total);
+  const right = new Float32Array(total);
+
+  // Deterministic PRNG for snare/hi-hat broadband noise
+  let seed = 1234567;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+
+  // Hatsune Miku-style dense mix: bass C2/G2 + wide stereo synth chord + noise percussion + center vocal C5-E5-G5-A5
+  const vocalSeq = [72, 76, 79, 81]; // C5, E5, G5, A5 (1s each)
+  for (let i = 0; i < total; i++) {
+    const t = i / sr;
+    const step = Math.min(3, Math.floor(t));
+    const vFreq = midiToHz(vocalSeq[step]);
+    // Rich center-panned vocal (fundamental + harmonics)
+    const vocal = 0.24 * Math.sin(2 * Math.PI * vFreq * t)
+      + 0.14 * Math.sin(2 * Math.PI * vFreq * 2 * t)
+      + 0.08 * Math.sin(2 * Math.PI * vFreq * 3 * t);
+    // Low bass accompaniment (MIDI 36/43 = C2/G2)
+    const bFreq = midiToHz(step % 2 === 0 ? 36 : 43);
+    const bass = 0.28 * Math.sin(2 * Math.PI * bFreq * t) + 0.12 * Math.sin(2 * Math.PI * bFreq * 2 * t);
+    // Wide stereo detuned synth chords (hard-panned L vs R)
+    const chordL = 0.20 * Math.sin(2 * Math.PI * midiToHz(55) * t) + 0.15 * Math.sin(2 * Math.PI * midiToHz(60) * t);
+    const chordR = 0.20 * Math.sin(2 * Math.PI * midiToHz(59) * t) + 0.15 * Math.sin(2 * Math.PI * midiToHz(64) * t);
+    // Broadband percussion noise
+    const noise = 0.09 * rand();
+
+    left[i] = vocal + bass + chordL + noise;
+    right[i] = vocal + bass + chordR - noise;
+  }
+
+  const extracted = await extractPolyphonicMelodyNotes({ left, right, sampleRate: sr });
+  assert.ok(extracted.notes.length >= 4, `Expected >=4 extracted vocal bars across dense mix, got ${extracted.notes.length}`);
+
+  // Confirm detected bars match the vocal octave (C5-A5: 72-81), NOT low bass (C3: 48)
+  const midis = extracted.notes.map((n) => n.midi);
+  const matchedTargets = vocalSeq.filter((target) => midis.some((m) => Math.abs(m - target) <= 1));
+  assert.ok(
+    matchedTargets.length >= 3,
+    `Expected >=3/4 vocal notes (72,76,79,81) accurately extracted, got midis=[${midis.join(',')}]`,
+  );
+
+  // Pure white noise must NOT generate hallucinated pitch bars
+  const noiseL = new Float32Array(sr * 2);
+  for (let i = 0; i < noiseL.length; i++) noiseL[i] = 0.15 * rand();
+  const noiseRes = await extractPolyphonicMelodyNotes({ left: noiseL, right: noiseL, sampleRate: sr });
+  assert.equal(noiseRes.notes.length, 0, `Pure white noise should yield 0 fake bars, got ${noiseRes.notes.length}`);
+
+  // Live AnalyserNode dB spectrum fallback accurately detects E5 (MIDI 76) embedded in chords + noise
+  const n = 4096;
+  const re = new Float32Array(n);
+  const im = new Float32Array(n);
+  const win = getHannWindow(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const sig = 0.25 * Math.sin(2 * Math.PI * midiToHz(76) * t)
+      + 0.15 * Math.sin(2 * Math.PI * midiToHz(76) * 2 * t)
+      + 0.12 * Math.sin(2 * Math.PI * midiToHz(48) * t)
+      + 0.08 * rand();
+    re[i] = sig * win[i];
+  }
+  fftRadix2(re, im);
+  const dbBins = new Float32Array(n / 2);
+  for (let k = 0; k < dbBins.length; k++) {
+    const mag = Math.hypot(re[k], im[k]) / (n * 0.5);
+    dbBins[k] = mag > 1e-8 ? 20 * Math.log10(mag) : -120;
+  }
+  const specHit = detectPitchFromDbSpectrum(dbBins, new Float32Array(dbBins.length), sr, n);
+  assert.ok(specHit !== null, 'Live dB spectrum fallback should detect melody pitch in polyphonic frame');
+  assert.ok(Math.abs(specHit.midi - 76) <= 0.6, `Expected ~MIDI 76 (E5), got ${specHit.midi}`);
+
+  // Quiet sub-threshold audio still preserves real non-zero rms for live mic meter visibility
+  const quiet = synthesizeSine(440, sr, 4096, 0.005);
+  const qRes = detectPitchYIN(quiet, sr, { rmsThreshold: 0.012 });
+  assert.equal(qRes.pitchHz, null);
+  assert.ok(qRes.rms > 0.002, `Expected preserved non-zero rms for mic meter, got ${qRes.rms}`);
+});
+
+

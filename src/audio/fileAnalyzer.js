@@ -7,7 +7,7 @@
  *  - [M-4] Removes unescaped rubyHtml property from parseLrc()
  */
 
-import { detectPitchYIN, hzToMidi } from './pitchDetector.js';
+import { extractPolyphonicMelodyNotes } from './spectralPitch.js';
 
 const MAX_PCM_DECODE_BYTES = 120 * 1024 * 1024; // 120 MB safety guard for mobile RAM
 
@@ -40,7 +40,8 @@ export function parseLrc(text) {
 }
 
 /**
- * Decode uploaded audio/video file and extract quantized MIDI melody pitch bars.
+ * Decode uploaded audio/video file and extract dense polyphonic vocal melody pitch bars
+ * (stereo center-channel isolation + spectral whitening + harmonic salience + Viterbi tracking).
  */
 export async function analyzeUploadedMedia(file, onProgress, signal) {
   if (file.size > MAX_PCM_DECODE_BYTES) {
@@ -58,107 +59,20 @@ export async function analyzeUploadedMedia(file, onProgress, signal) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
     const sampleRate = audioBuffer.sampleRate;
-    const durationSec = audioBuffer.duration;
     const channels = audioBuffer.numberOfChannels;
-
     const left = audioBuffer.getChannelData(0);
     const right = channels > 1 ? audioBuffer.getChannelData(1) : left;
-    const totalSamples = audioBuffer.length;
 
-    const hopSec = 0.06;
-    const hopSamples = Math.floor(sampleRate * hopSec);
-    const winSize = 2048;
-    const monoFrame = new Float32Array(winSize);
-    const rawPitches = [];
-
-    // Lightweight 1-pole vocal bandpass coefficients (~115 Hz HPF, ~1100 Hz LPF)
-    const hpAlpha = Math.exp((-2 * Math.PI * 115) / sampleRate);
-    const lpAlpha = 1 - Math.exp((-2 * Math.PI * 1100) / sampleRate);
-
-    const totalFrames = Math.floor((totalSamples - winSize) / hopSamples);
-    const chunkFrames = 80;
-
-    for (let f = 0; f < totalFrames; f++) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const offset = f * hopSamples;
-      let hpPrevIn = 0;
-      let hpPrevOut = 0;
-      let lpPrevOut = 0;
-
-      for (let i = 0; i < winSize; i++) {
-        const x = 0.5 * (left[offset + i] + right[offset + i]);
-        const hp = hpAlpha * (hpPrevOut + x - hpPrevIn);
-        hpPrevIn = x;
-        hpPrevOut = hp;
-        lpPrevOut += lpAlpha * (hp - lpPrevOut);
-        monoFrame[i] = lpPrevOut;
-      }
-
-      const res = detectPitchYIN(monoFrame, sampleRate, {
-        rmsThreshold: 0.015,
-        yinThreshold: 0.16,
-        minHz: 110,
-        maxHz: 950,
-      });
-
-      const t = offset / sampleRate;
-      const midi = res.pitchHz && res.confidence >= 0.52 ? Math.round(hzToMidi(res.pitchHz)) : null;
-      rawPitches.push({ t, midi });
-
-      if (f % chunkFrames === 0) {
-        if (onProgress) onProgress(15 + Math.round((f / Math.max(1, totalFrames)) * 78));
-        await new Promise((r) => setTimeout(r, 0));
-      }
-    }
-
-    // Median smoothing (window=3)
-    const smoothed = rawPitches.map((p, idx) => {
-      if (p.midi === null) return p;
-      const prev = rawPitches[idx - 1]?.midi;
-      const next = rawPitches[idx + 1]?.midi;
-      if (prev != null && next != null) {
-        const arr = [prev, p.midi, next].sort((a, b) => a - b);
-        return { t: p.t, midi: arr[1] };
-      }
-      return p;
+    const result = await extractPolyphonicMelodyNotes({
+      left,
+      right,
+      sampleRate,
+      onProgress,
+      signal,
     });
 
-    const notes = [];
-    let current = null;
-    for (const frame of smoothed) {
-      if (frame.midi !== null) {
-        if (current && frame.midi === current.midi) {
-          current.end = frame.t + hopSec;
-        } else {
-          if (current && current.end - current.start >= 0.14) {
-            current.duration = Number((current.end - current.start).toFixed(3));
-            notes.push(current);
-          }
-          current = {
-            start: Number(frame.t.toFixed(3)),
-            end: Number((frame.t + hopSec).toFixed(3)),
-            midi: frame.midi,
-            text: '',
-          };
-        }
-      } else if (current) {
-        if (current.end - current.start >= 0.14) {
-          current.duration = Number((current.end - current.start).toFixed(3));
-          notes.push(current);
-        }
-        current = null;
-      }
-    }
-    if (current && current.end - current.start >= 0.14) {
-      current.duration = Number((current.end - current.start).toFixed(3));
-      notes.push(current);
-    }
-
     if (onProgress) onProgress(100);
-    return {
-      durationSec: Math.ceil(durationSec),
-      notes,
-    };
+    return result;
   } finally {
     await ctx.close().catch(() => {});
   }

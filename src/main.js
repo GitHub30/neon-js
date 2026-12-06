@@ -120,8 +120,9 @@ const state = {
   activeSong: null,
   keyShift: 0,
   echoEnabled: false,
-  highSensitivity: false,
+  highSensitivity: true,
   suspendedNoticeActive: false,
+  micEndedNoticeActive: false,
   guideMelodyEnabled: true,
   demoSingerMode: false,
   usedDemoMode: false,
@@ -876,10 +877,25 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
       .catch(() => {});
   }
 
-  // Auto-load synced LRC lyrics (via LRCLIB proxy) for YouTube tracks to show phrase spans & karaoke wipe
-  if (song.source === 'youtube' && (!song.lyrics || song.lyrics.length === 0) && song.title) {
+  // If an uploaded file yielded almost no pitched melody notes (e.g. silent/noise), use live AI adaptive bars instead of a blank staff
+  if (song.source === 'upload' && Array.isArray(song.notes) && song.notes.length > 0) {
+    const minDenseNotes = Math.max(6, Math.floor((song.durationSec || 60) * 0.08));
+    if (song.notes.length < minDenseNotes) {
+      song.notes = [];
+      state.engine = new deps.KaraokeScoringEngine(song, { keyShift: 0, adaptiveScale: scaleKey });
+      state.renderer.reset(song);
+    }
+  }
+
+  // Auto-load synced LRC lyrics (via LRCLIB proxy) for YouTube & uploaded tracks without custom .lrc
+  if ((song.source === 'youtube' || song.source === 'upload') && (!song.lyrics || song.lyrics.length === 0) && song.title) {
     const loadForSongId = song.songId;
-    fetchSyncedLyrics(song.title)
+    const lyricsQuery = song.title
+      .replace(/初音ミクオリジナル曲|ボーカロイド|ボカロオリジナル|オリジナル曲|VOCALOID/gi, ' ')
+      .replace(/[「」『』【】\[\]()（）]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || song.title;
+    fetchSyncedLyrics(lyricsQuery)
       .then(async (res) => {
         if (!res?.found || !res.syncedLyrics || state.activeSong?.songId !== loadForSongId) return;
         const { parseLrc } = await loadUploadMod();
@@ -902,6 +918,7 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   setText('cnt-vibrato', '0');
   setText('live-pitch-pct', '0%');
   state.suspendedNoticeActive = false;
+  state.micEndedNoticeActive = false;
   document.getElementById('stage-mic-notice').hidden = true;
   document.getElementById('training-banner').hidden = !trainingMissedSet;
 
@@ -1033,7 +1050,7 @@ function updateStagePlayStatus() {
 
 async function ensureMicReady() {
   if (state.demoSingerMode) return true;
-  if (state.mic?.active && state.mic.mode === 'mic') {
+  if (state.mic?.active && !state.mic.isTrackEnded() && state.mic.mode === 'mic') {
     if (state.mic.isSuspended()) {
       state.mic.audioCtx?.resume?.().catch(() => {});
     }
@@ -1046,10 +1063,12 @@ async function ensureMicReady() {
     setText('btn-mic-toggle', t.stageMicActive);
     setText('btn-tab-audio', t.stageTabAudio);
     state.suspendedNoticeActive = false;
+    state.micEndedNoticeActive = false;
     document.getElementById('stage-mic-notice').hidden = true;
     return true;
   } catch {
     state.suspendedNoticeActive = false;
+    state.micEndedNoticeActive = false;
     showStageNotice(t.stageMicDenied);
     return false;
   }
@@ -1158,6 +1177,7 @@ function stopStagePlayback() {
   state.vocalCutGraph?.suspend();
   state.mic?.stop();
   state.suspendedNoticeActive = false;
+  state.micEndedNoticeActive = false;
   setText('btn-mic-toggle', getT().stageMicEnable);
   setText('btn-tab-audio', getT().stageTabAudio);
 }
@@ -1232,12 +1252,28 @@ function startStageLoop() {
     }
 
     if (state.demoSingerMode) state.usedDemoMode = true;
-    const isMicSuspended = !state.demoSingerMode && state.mic?.active && state.mic.isSuspended();
-    if (isMicSuspended && !state.suspendedNoticeActive) {
-      state.suspendedNoticeActive = true;
-      showStageNotice(getT().stageMicTapResume);
-    } else if (!isMicSuspended && state.suspendedNoticeActive) {
+    const t = getT();
+    const isMicEnded = !state.demoSingerMode && state.mic?.active && state.mic.isTrackEnded();
+    const isMicSuspended = !state.demoSingerMode && !isMicEnded && state.mic?.active && state.mic.isSuspended();
+    let statusOverlay = '';
+
+    if (isMicEnded) {
+      statusOverlay = t.stageMicEnded;
+      if (!state.micEndedNoticeActive) {
+        state.micEndedNoticeActive = true;
+        state.suspendedNoticeActive = false;
+        showStageNotice(t.stageMicEnded);
+      }
+    } else if (isMicSuspended) {
+      statusOverlay = t.stageMicTapResume;
+      if (!state.suspendedNoticeActive) {
+        state.suspendedNoticeActive = true;
+        state.micEndedNoticeActive = false;
+        showStageNotice(t.stageMicTapResume);
+      }
+    } else if (state.suspendedNoticeActive || state.micEndedNoticeActive) {
       state.suspendedNoticeActive = false;
+      state.micEndedNoticeActive = false;
       document.getElementById('stage-mic-notice').hidden = true;
     }
 
@@ -1260,12 +1296,15 @@ function startStageLoop() {
       trainingMissedSet: state.trainingMissedSet,
       micRms: micSample.rms,
       showAmbientBg: !bgHidden,
-      emptyHint: getT().stageLiveHint,
+      emptyHint: t.stageLiveHint,
+      statusOverlay,
     });
 
     setText('stage-timer', `${formatTime(tSec)} / ${formatTime(dur)}`);
     document.getElementById('stage-progress-fill').style.width = `${Math.min(100, (tSec / dur) * 100)}%`;
-    document.getElementById('mic-level-fill').style.width = `${Math.min(100, micSample.rms * 650)}%`;
+    // Perceptual sqrt curve so quiet -45 dBFS mobile/BT mic audio visibly animates the meter
+    const meterPct = micSample.rms > 0.0005 ? Math.min(100, Math.sqrt(micSample.rms) * 260) : 0;
+    document.getElementById('mic-level-fill').style.width = `${meterPct.toFixed(1)}%`;
     setText('live-note-readout', frameResult.isVoiced ? state.stageDeps.midiToNoteName(frameResult.sungMidi) : '--');
     setText('cnt-kobushi', String(state.engine.kobushiCount));
     setText('cnt-shakuri', String(state.engine.shakuriCount));
@@ -1674,8 +1713,33 @@ function bindEvents() {
   document.getElementById('btn-stage-play')?.addEventListener('click', toggleStagePlay);
   document.getElementById('btn-stage-restart')?.addEventListener('click', restartStageSong);
   document.getElementById('btn-stop-score')?.addEventListener('click', finishAndShowResult);
+  const resumeOrReconnectMic = async () => {
+    if (state.demoSingerMode) return;
+    if (state.mic?.active && state.mic.isTrackEnded()) {
+      await ensureMicReady();
+      return;
+    }
+    if (state.mic?.active && state.mic.isSuspended()) {
+      await state.mic.audioCtx?.resume?.().catch(() => {});
+      if (!state.mic.isSuspended() && state.suspendedNoticeActive) {
+        state.suspendedNoticeActive = false;
+        document.getElementById('stage-mic-notice').hidden = true;
+      }
+      return;
+    }
+    if (!state.mic?.active && state.stagePlaying) {
+      await ensureMicReady();
+    }
+  };
+  document.getElementById('pitch-staff-canvas')?.addEventListener('click', resumeOrReconnectMic);
+  document.getElementById('stage-mic-notice')?.addEventListener('click', resumeOrReconnectMic);
+
   document.getElementById('btn-mic-toggle')?.addEventListener('click', async () => {
     if (state.mic?.active && state.mic.mode === 'mic') {
+      if (state.mic.isTrackEnded()) {
+        await ensureMicReady();
+        return;
+      }
       if (state.mic.isSuspended()) {
         await state.mic.audioCtx?.resume?.().catch(() => {});
         if (!state.mic.isSuspended() && state.suspendedNoticeActive) {
@@ -1686,6 +1750,7 @@ function bindEvents() {
       }
       state.mic.stop();
       state.suspendedNoticeActive = false;
+      state.micEndedNoticeActive = false;
       setText('btn-mic-toggle', getT().stageMicEnable);
     } else {
       await ensureMicReady();

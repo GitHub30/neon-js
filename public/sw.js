@@ -1,4 +1,4 @@
-const CACHE_NAME = 'neon-score-v4';
+const CACHE_NAME = 'neon-score-v5';
 const BASE_PATH = '/neon-js/';
 const PRECACHE_URLS = [
   BASE_PATH,
