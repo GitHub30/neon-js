@@ -462,12 +462,27 @@ function updateThemeButtonLabel() {
   btn?.setAttribute('title', label);
 }
 
+const FS_ENTER_PATH = 'M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3';
+const FS_EXIT_PATH = 'M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3';
+
 function updateFullscreenButtonLabel(isFs) {
   const t = getT();
-  const btn = document.getElementById('btn-fullscreen');
   const label = isFs ? t.fullscreenExit : t.fullscreenEnter;
-  btn?.setAttribute('aria-label', label);
-  btn?.setAttribute('title', label);
+  const pathD = isFs ? FS_EXIT_PATH : FS_ENTER_PATH;
+  for (const id of ['btn-fullscreen', 'btn-stage-fullscreen']) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+    btn.setAttribute('aria-pressed', String(Boolean(isFs)));
+    btn.querySelector('svg path')?.setAttribute('d', pathD);
+  }
+}
+
+function triggerStageFullscreenLandscape() {
+  state.pendingStageFs = true;
+  pwaManager?.resetUserExitFlag();
+  pwaManager?.enterFullscreenLandscape({ force: true });
 }
 
 function renderAuthSlot() {
@@ -500,8 +515,13 @@ function renderAuthSlot() {
    VIEW ROUTING
    ============================================================================ */
 function switchView(viewName) {
-  if (state.view === 'stage' && viewName !== 'stage') {
-    stopStagePlayback();
+  if (viewName !== 'stage' && (state.view === 'stage' || state.pendingStageFs)) {
+    if (state.view === 'stage') stopStagePlayback();
+    state.stageOpenSeq += 1;
+    state.pendingStageFs = false;
+    pwaManager?.exitFullscreenAndUnlock();
+  } else if (viewName === 'stage') {
+    state.pendingStageFs = false;
   }
   state.view = viewName;
   document.body.classList.toggle('in-stage-view', viewName === 'stage');
@@ -531,7 +551,10 @@ function bindPresetButtons() {
   document.querySelectorAll('#preset-grid [data-preset-id]').forEach((btn) => {
     btn.onclick = () => {
       const song = PRESET_SONGS.find((s) => s.songId === btn.dataset.presetId);
-      if (song) openSongOnStage(song);
+      if (song) {
+        triggerStageFullscreenLandscape();
+        openSongOnStage(song);
+      }
     };
   });
 }
@@ -578,12 +601,24 @@ async function runYouTubeSearch(rawInput) {
   const q = (rawInput || '').trim();
   if (!q) return;
 
+  // Synchronously request fullscreen landscape ONLY for direct YouTube video URLs / 11-char IDs (preserves user activation before await)
+  const looksLikeDirectYtVideo = /^(?:[a-zA-Z0-9_-]{11}|https?:\/\/(?:www\.|m\.|music\.)?(?:youtu\.be\/[a-zA-Z0-9_-]{11}(?:[?&#/][^\s]*)?|youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=[a-zA-Z0-9_-]{11}(?:[&#][^\s]*)?|(?:embed|shorts|live)\/[a-zA-Z0-9_-]{11}(?:[?&#/][^\s]*)?)))$/i.test(q);
+  if (looksLikeDirectYtVideo) {
+    triggerStageFullscreenLandscape();
+  }
+  const directSeq = looksLikeDirectYtVideo ? ++state.stageOpenSeq : state.stageOpenSeq;
   const { extractYouTubeId } = await loadStageDeps();
   const directId = extractYouTubeId(q);
+  if (!directId && looksLikeDirectYtVideo) {
+    state.pendingStageFs = false;
+    pwaManager?.exitFullscreenAndUnlock();
+  }
   if (directId) {
+    if (looksLikeDirectYtVideo && directSeq !== state.stageOpenSeq) return;
     statusEl.textContent = t.ytSearching;
     try {
       const meta = await fetchYouTubeVideo(directId);
+      if (looksLikeDirectYtVideo && directSeq !== state.stageOpenSeq) return;
       statusEl.textContent = '';
       openSongOnStage({
         songId: `yt:${meta.videoId}`,
@@ -597,6 +632,7 @@ async function runYouTubeSearch(rawInput) {
         lyrics: [],
       });
     } catch {
+      if (looksLikeDirectYtVideo && directSeq !== state.stageOpenSeq) return;
       statusEl.textContent = '';
       openSongOnStage({
         songId: `yt:${directId}`,
@@ -651,6 +687,8 @@ async function runYouTubeSearch(rawInput) {
       btn.addEventListener('click', async () => {
         if (btn.disabled) return;
         btn.disabled = true;
+        // Must run synchronously inside click gesture before awaiting metadata
+        triggerStageFullscreenLandscape();
         const seq = ++state.stageOpenSeq;
         const videoId = btn.dataset.vid;
         let durationSec = 210;
@@ -736,6 +774,7 @@ function setupUploadControls() {
   startBtn.addEventListener('click', () => {
     if (!state.pendingUpload) return;
     const vocalCut = document.getElementById('chk-vocal-cut')?.checked || false;
+    triggerStageFullscreenLandscape();
     openSongOnStage({ ...state.pendingUpload, vocalCut });
   });
 }
@@ -851,6 +890,7 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
   const viewport = document.getElementById('stage-viewport');
   viewport.dataset.source = song.source;
   viewport.dataset.hasVideo = song.source === 'youtube' || Boolean(song.isVideo) ? 'true' : 'false';
+  viewport.dataset.hasLyrics = Array.isArray(song.lyrics) && song.lyrics.length > 0 ? 'true' : 'false';
 
   // Auto-load shared YouTube pitch bar map from Cloudflare D1 when available
   if (song.source === 'youtube' && (!song.notes || song.notes.length === 0)) {
@@ -906,6 +946,8 @@ async function openSongOnStage(song, { trainingMissedSet = null } = {}) {
         const parsed = parseLrc(res.syncedLyrics);
         if (parsed.length > 0) {
           song.lyrics = parsed;
+          const vp = document.getElementById('stage-viewport');
+          if (vp) vp.dataset.hasLyrics = 'true';
           updateLyricsOverlay(getStageTimeSec());
         }
       })
@@ -1101,6 +1143,9 @@ async function toggleStagePlay() {
     return;
   }
 
+  // Re-enter fullscreen landscape on Play unless user manually exited fullscreen during this song
+  pwaManager?.enterFullscreenLandscape();
+
   if (!state.demoSingerMode && !state.mic?.active) {
     await ensureMicReady();
   }
@@ -1144,6 +1189,7 @@ function restartStageSong() {
     // [H-5] Seek without pause()/play() async race
     state.ytPlayer?.seekTo(0);
     if (wasPlaying) {
+      pwaManager?.enterFullscreenLandscape();
       state.stagePlaying = true;
       state.ytPlayer?.play();
       updateStagePlayStatus();
@@ -1449,10 +1495,16 @@ async function renderCurrentResult() {
     pitchMapState: state.pitchMapState,
     onSubmitRank: handleSubmitNationalScore,
     onSavePitchMap: handleSaveSharedPitchMap,
-    onSingAgain: () => openSongOnStage(state.activeSong),
-    onPitchTraining: () => openSongOnStage(state.activeSong, {
-      trainingMissedSet: new Set(state.lastResult.missedNoteIndices || []),
-    }),
+    onSingAgain: () => {
+      triggerStageFullscreenLandscape();
+      openSongOnStage(state.activeSong);
+    },
+    onPitchTraining: () => {
+      triggerStageFullscreenLandscape();
+      openSongOnStage(state.activeSong, {
+        trainingMissedSet: new Set(state.lastResult.missedNoteIndices || []),
+      });
+    },
     onChooseAnother: () => switchView('sing'),
     onShareCard: () => exportScoreCardPng({
       song: state.activeSong,
@@ -1576,8 +1628,13 @@ async function renderCurrentRanking() {
     onChallenge: async (item) => {
       if (item.source === 'preset') {
         const found = PRESET_SONGS.find((s) => s.songId === item.songId);
-        if (found) openSongOnStage(found);
+        if (found) {
+          triggerStageFullscreenLandscape();
+          openSongOnStage(found);
+        }
       } else if (item.youtubeId) {
+        triggerStageFullscreenLandscape();
+        const seq = ++state.stageOpenSeq;
         let durationSec = 210;
         try {
           const info = await fetchYouTubeVideo(item.youtubeId);
@@ -1585,6 +1642,7 @@ async function renderCurrentRanking() {
         } catch {
           // fallback synced on YT ready
         }
+        if (seq !== state.stageOpenSeq) return;
         openSongOnStage({
           songId: item.songId,
           source: 'youtube',
@@ -1673,8 +1731,35 @@ function bindEvents() {
   });
 
   document.getElementById('btn-theme-toggle')?.addEventListener('click', toggleTheme);
-  document.getElementById('btn-fullscreen')?.addEventListener('click', () => pwaManager?.toggleFullscreen());
+  document.getElementById('btn-fullscreen')?.addEventListener('click', () => pwaManager?.toggleFullscreen({ landscape: state.view === 'stage' }));
+  document.getElementById('btn-stage-fullscreen')?.addEventListener('click', () => pwaManager?.toggleFullscreen({ landscape: true }));
   document.getElementById('btn-install-pwa')?.addEventListener('click', () => pwaManager?.promptInstall());
+
+  // Re-sync paused stage canvas cleanly after automatic landscape rotation / fullscreen resize
+  let resizeRafId = 0;
+  const redrawPausedStage = () => {
+    resizeRafId = 0;
+    if (state.view !== 'stage' || state.stagePlaying || !state.renderer || !state.activeSong || !state.engine) return;
+    const bgHidden = document.getElementById('stage-bg-canvas')?.hidden;
+    state.renderer.renderFrame({
+      timeSec: getStageTimeSec(),
+      song: state.activeSong,
+      engine: state.engine,
+      frameResult: null,
+      keyShift: state.keyShift,
+      trainingMissedSet: state.trainingMissedSet,
+      micRms: 0,
+      showAmbientBg: !bgHidden,
+      emptyHint: getT().stageLiveHint,
+    });
+  };
+  const scheduleRedrawPausedStage = () => {
+    if (resizeRafId) return;
+    resizeRafId = requestAnimationFrame(redrawPausedStage);
+  };
+  window.addEventListener('resize', scheduleRedrawPausedStage, { passive: true });
+  window.screen?.orientation?.addEventListener?.('change', () => setTimeout(scheduleRedrawPausedStage, 120));
+  window.addEventListener('orientationchange', () => setTimeout(scheduleRedrawPausedStage, 120), { passive: true });
   document.getElementById('btn-close-google-modal')?.addEventListener('click', () => authManager?.closeFallbackModal());
   document.getElementById('google-login-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'google-login-modal') authManager?.closeFallbackModal();

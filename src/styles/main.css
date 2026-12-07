@@ -2315,7 +2315,300 @@ body.in-stage-view #btn-install-pwa {
   }
 }
 
-@media (max-height: 540px) {
+.stage-fs-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+/* Desktop & Tablet Fullscreen Karaoke Cinema Mode */
+body.in-stage-view.is-fullscreen {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+body.in-stage-view.is-fullscreen .app-header,
+body.in-stage-view.is-fullscreen .app-footer {
+  display: none;
+}
+
+body.in-stage-view.is-fullscreen .app-main {
+  max-width: 100%;
+  width: 100%;
+  padding: 0;
+}
+
+body.in-stage-view.is-fullscreen .stage-shell {
+  min-height: 100dvh;
+  border-radius: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+body.in-stage-view.is-fullscreen .stage-topbar {
+  padding-top: max(10px, env(safe-area-inset-top, 0px));
+  padding-left: max(14px, env(safe-area-inset-left, 0px));
+  padding-right: max(14px, env(safe-area-inset-right, 0px));
+}
+
+body.in-stage-view.is-fullscreen .stage-console {
+  padding-left: max(14px, env(safe-area-inset-left, 0px));
+  padding-right: max(14px, env(safe-area-inset-right, 0px));
+  padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+}
+
+body.in-stage-view.is-fullscreen .stage-viewport {
+  flex: 1 1 auto;
+}
+
+/* Guard desktop cinema video sizing above 540px so mobile landscape fullscreen (e.g. 844x390) is never crushed */
+@media (min-height: 541px) {
+  body.in-stage-view.is-fullscreen .stage-viewport[data-has-video="true"] .stage-media-wrap,
+  body.in-stage-view.is-fullscreen .stage-viewport[data-has-video="true"] .stage-video-el {
+    width: min(100%, calc((100dvh - 300px) * 16 / 9));
+    max-height: calc(100dvh - 300px);
+    height: auto;
+    margin: 0 auto;
+  }
+}
+
+/* Mobile Landscape Widescreen JOYSOUND Stage (e.g., 844x390 / 915x412 / 667x375) */
+@media (orientation: landscape) and (max-height: 540px) {
+  body.in-stage-view {
+    padding-left: 0;
+    padding-right: 0;
+  }
+  body.in-stage-view .app-header,
+  body.in-stage-view .app-footer {
+    display: none;
+  }
+  body.in-stage-view .app-main {
+    max-width: 100%;
+    width: 100%;
+    padding: 0;
+  }
+  body.in-stage-view .stage-shell {
+    height: 100dvh;
+    max-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    border-radius: 0;
+    border: 0;
+    overflow: hidden;
+  }
+  body.in-stage-view .stage-topbar {
+    padding: max(4px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) 4px max(10px, env(safe-area-inset-left, 0px));
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-height: 36px;
+    flex: 0 0 auto;
+  }
+  body.in-stage-view .stage-song-head {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    overflow: hidden;
+  }
+  body.in-stage-view .stage-title {
+    font-size: 0.84rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body.in-stage-view .stage-artist {
+    font-size: 0.7rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
+  }
+  /* Override @media (max-width: 720px) width: 100% so 667x375 / 640x360 never clip right controls */
+  body.in-stage-view .stage-live-right {
+    width: auto;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  body.in-stage-view .stage-topbar .btn-sm,
+  body.in-stage-view #btn-stage-back,
+  body.in-stage-view #btn-stop-score {
+    margin-left: 0;
+    padding: 4px 8px;
+    min-height: 30px;
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+  body.in-stage-view .stage-fs-btn {
+    width: 32px;
+    height: 32px;
+  }
+  body.in-stage-view .live-status-pill {
+    padding: 3px 7px;
+    font-size: 0.68rem;
+  }
+  body.in-stage-view .stage-timer {
+    font-size: 0.74rem;
+    white-space: nowrap;
+  }
+  body.in-stage-view .stage-notice,
+  body.in-stage-view .training-banner {
+    padding: 3px max(10px, env(safe-area-inset-right, 0px)) 3px max(10px, env(safe-area-inset-left, 0px));
+    font-size: 0.72rem;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 0 0 auto;
+  }
+  body.in-stage-view .stage-viewport {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+  }
+  body.in-stage-view .pitch-staff-canvas {
+    height: clamp(68px, 22dvh, 96px);
+  }
+  body.in-stage-view .staff-hud-strip {
+    padding: 2px max(10px, env(safe-area-inset-right, 0px)) 2px max(10px, env(safe-area-inset-left, 0px));
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  body.in-stage-view .sparkline-box {
+    width: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  body.in-stage-view .phrase-spark-canvas {
+    height: 20px;
+    max-width: 240px;
+  }
+  body.in-stage-view .live-tech-counters {
+    width: auto;
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  body.in-stage-view .live-tech-chip {
+    padding: 2px 6px;
+    font-size: 0.68rem;
+  }
+  /* Widescreen 2-column video + side lyrics under full-width pitch staff */
+  body.in-stage-view .stage-viewport[data-has-video="true"] {
+    display: grid;
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      "staff staff"
+      "video lyrics";
+    align-items: center;
+    background: #070B12;
+  }
+  body.in-stage-view .stage-viewport[data-has-video="true"][data-bar-pos="bottom"] {
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "video lyrics"
+      "staff staff";
+  }
+  body.in-stage-view .stage-viewport[data-has-video="true"] .pitch-staff-overlay {
+    grid-area: staff;
+    min-width: 0;
+  }
+  body.in-stage-view .stage-viewport[data-has-video="true"] .stage-media-wrap,
+  body.in-stage-view .stage-viewport[data-has-video="true"] .stage-video-el {
+    grid-area: video;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    width: min(56vw, calc((100dvh - 175px) * 16 / 9));
+    max-width: 58vw;
+    aspect-ratio: 16 / 9;
+    margin: 0;
+    overflow: hidden;
+  }
+  /* Center video full-width when the song has no synced lyrics (stable across lyric pauses/outros) */
+  body.in-stage-view .stage-viewport[data-has-video="true"][data-has-lyrics="false"] .stage-media-wrap,
+  body.in-stage-view .stage-viewport[data-has-video="true"][data-has-lyrics="false"] .stage-video-el {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: min(100%, calc((100dvh - 175px) * 16 / 9));
+    max-width: 100%;
+  }
+  body.in-stage-view .stage-viewport[data-has-video="true"] .lyrics-overlay {
+    grid-area: lyrics;
+    padding: 6px max(14px, env(safe-area-inset-right, 0px)) 6px 14px;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    background: transparent;
+  }
+  body.in-stage-view .stage-viewport[data-has-video="true"][data-has-lyrics="false"] .lyrics-overlay {
+    display: none;
+  }
+  body.in-stage-view .lyrics-overlay {
+    padding: 8px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
+    min-height: 0;
+    overflow: hidden;
+  }
+  body.in-stage-view .lyric-base,
+  body.in-stage-view .lyric-fill {
+    font-size: clamp(1rem, 3.2vw, 1.45rem);
+  }
+  body.in-stage-view .lyric-next {
+    font-size: clamp(0.76rem, 2.2vw, 0.96rem);
+    margin-top: 4px;
+  }
+  body.in-stage-view .stage-console {
+    flex: 0 0 auto;
+    padding: 4px max(26px, env(safe-area-inset-right, 0px)) max(4px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+    gap: 8px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), transparent 100%);
+  }
+  body.in-stage-view .stage-console::-webkit-scrollbar {
+    display: none;
+  }
+  body.in-stage-view .console-group {
+    width: auto;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 6px;
+  }
+  body.in-stage-view .console-group .btn {
+    padding: 4px 10px;
+    min-height: 30px;
+    font-size: 0.74rem;
+    white-space: nowrap;
+  }
+  body.in-stage-view .mini-ctrl-btn {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
+    font-size: 0.85rem;
+  }
+  body.in-stage-view .toggle-check {
+    font-size: 0.72rem;
+    white-space: nowrap;
+    min-height: 28px;
+  }
+  body.in-stage-view .mic-meter-bar {
+    width: 48px;
+  }
+}
+
+@media (max-height: 540px) and (orientation: portrait) {
   .stage-viewport {
     min-height: 250px;
     height: 58vh;

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'neon-score-v8';
+const CACHE_NAME = 'neon-score-v9';
 const BASE_PATH = '/neon-js/';
 const PRECACHE_URLS = [
   BASE_PATH,
@@ -34,6 +34,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (!url.pathname.startsWith(BASE_PATH)) return;
+  if (url.pathname.startsWith(`${BASE_PATH}qiita/`)) return;
 
   // Network-first for HTML navigations
   if (request.mode === 'navigate' || request.destination === 'document') {

@@ -503,6 +503,113 @@ test('PitchStageRenderer actually paints visible adaptive bars across distinct v
   }
 });
 
+test('PwaManager enters fullscreen + locks landscape, unlocks on exit, and respects manual exit', async () => {
+  const { PwaManager } = await import('../src/ui/pwaManager.js');
+  const origWin = globalThis.window;
+  const origDoc = globalThis.document;
+  const calls = [];
+  const docListeners = {};
+  let fsEl = null;
 
+  globalThis.window = {
+    location: { protocol: 'http:', hostname: 'example.com' },
+    addEventListener() {},
+    matchMedia: () => ({ matches: false }),
+    screen: {
+      orientation: {
+        lock: async (mode) => { calls.push(`lock:${mode}`); },
+        unlock: () => { calls.push('unlock'); },
+      },
+    },
+  };
+  globalThis.document = {
+    readyState: 'complete',
+    body: { classList: { toggle() {} } },
+    get fullscreenElement() { return fsEl; },
+    documentElement: {
+      requestFullscreen: async (opts) => {
+        calls.push(`reqFs:${opts?.navigationUI}`);
+        fsEl = globalThis.document.documentElement;
+        docListeners.fullscreenchange?.();
+      },
+    },
+    exitFullscreen: async () => {
+      calls.push('exitFs');
+      fsEl = null;
+      docListeners.fullscreenchange?.();
+    },
+    addEventListener(type, fn) { docListeners[type] = fn; },
+  };
 
+  try {
+    const mgr = new PwaManager({});
+    mgr.enterFullscreenLandscape({ force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(calls.slice(0, 2), ['reqFs:hide', 'lock:landscape']);
 
+    // Simulate user pressing ESC -> exits fullscreen, unlocks orientation, suppresses auto-reenter
+    fsEl = null;
+    docListeners.fullscreenchange();
+    assert.equal(mgr.userExitedFullscreen, true);
+    assert.ok(calls.includes('unlock'));
+
+    const beforeLen = calls.length;
+    mgr.enterFullscreenLandscape(); // non-forced must respect user exit
+    assert.equal(calls.length, beforeLen);
+
+    // Programmatic reset + exit should NOT mark userExitedFullscreen
+    mgr.resetUserExitFlag();
+    mgr.enterFullscreenLandscape({ force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    await mgr.exitFullscreenAndUnlock();
+    assert.equal(mgr.userExitedFullscreen, false);
+
+    // Nested iframe fullscreen must NOT corrupt app fullscreen state or userExitedFullscreen
+    fsEl = { tagName: 'IFRAME' };
+    docListeners.fullscreenchange();
+    assert.equal(mgr.isFullscreen(), false);
+    fsEl = null;
+    docListeners.fullscreenchange();
+    assert.equal(mgr.userExitedFullscreen, false);
+
+    // Dual fullscreenchange + webkitfullscreenchange fires callback only once
+    let cbCount = 0;
+    mgr.onFullscreenChange = () => { cbCount += 1; };
+    fsEl = globalThis.document.documentElement;
+    docListeners.fullscreenchange();
+    docListeners.webkitfullscreenchange();
+    assert.equal(cbCount, 1);
+    await mgr.exitFullscreenAndUnlock();
+
+    // Pending requestFullscreen cancelled before resolving -> must self-exit and NOT lock landscape
+    let resolvePendingFs;
+    globalThis.document.documentElement.requestFullscreen = () => new Promise((res) => { resolvePendingFs = res; });
+    const callsBeforeRace = calls.length;
+    mgr.enterFullscreenLandscape({ force: true });
+    await mgr.exitFullscreenAndUnlock(); // user backed out while requestFullscreen was still in flight
+    fsEl = globalThis.document.documentElement;
+    resolvePendingFs();
+    await new Promise((r) => setTimeout(r, 0));
+    const raceCalls = calls.slice(callsBeforeRace);
+    assert.ok(!raceCalls.includes('lock:landscape'), `Cancelled requestFullscreen must not lock landscape: ${raceCalls}`);
+    assert.ok(raceCalls.includes('exitFs'), `Cancelled requestFullscreen must self-exit: ${raceCalls}`);
+
+    // Pending orientation.lock cancelled mid-flight -> must immediately unlock upon resolve
+    let resolvePendingLock;
+    globalThis.document.documentElement.requestFullscreen = async () => {
+      fsEl = globalThis.document.documentElement;
+      docListeners.fullscreenchange();
+    };
+    globalThis.window.screen.orientation.lock = () => new Promise((res) => { resolvePendingLock = res; });
+    const callsBeforeLockRace = calls.length;
+    mgr.enterFullscreenLandscape({ force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    await mgr.exitFullscreenAndUnlock();
+    resolvePendingLock();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(calls.slice(callsBeforeLockRace).includes('unlock'), 'Stale orientation.lock must unlock on resolve');
+  } finally {
+    globalThis.window = origWin;
+    globalThis.document = origDoc;
+  }
+});
